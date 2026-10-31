@@ -169,6 +169,11 @@ struct MailingAddressPickerSheet: View {
     /// automatically, not left as one-off picks — matches the standing product
     /// decision so the address is reusable from the picker next time.
     private func saveContactAndSelect(_ info: PickedContactInfo) async {
+        guard info.isUSAddress else {
+            contactSaveError = "CardDrop can only mail to addresses in the United States."
+            showContactSaveError = true
+            return
+        }
         isSavingContact = true
         defer { isSavingContact = false }
 

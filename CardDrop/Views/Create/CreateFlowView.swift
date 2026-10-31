@@ -7,6 +7,8 @@ struct CreateFlowView: View {
 
     var onSendToSomeoneElse: ((PostcardDraft) -> Void)? = nil
     var onEditCard: ((PostcardDraft) -> Void)? = nil
+    // Send Again's chosen method; the Send step starts it when it opens.
+    var autoStart: SendAgainMethod? = nil
 
     @StateObject private var draft: PostcardDraft
     @State private var currentStep: Int
@@ -47,12 +49,16 @@ struct CreateFlowView: View {
     // Resume from saved draft. Pass draftID=nil to open as a new copy (e.g. re-editing a sent card).
     init(resuming draft: PostcardDraft, step: Int, draftID: UUID?,
          originalStatus: CardStatus = .unsent,
+         autoStart: SendAgainMethod? = nil,
          onSendToSomeoneElse: ((PostcardDraft) -> Void)? = nil,
          onEditCard: ((PostcardDraft) -> Void)? = nil) {
+        // Before the view exists, so it isn't counted as an edit (isDirty).
+        draft.ensureBakedImages()
         _draft           = StateObject(wrappedValue: draft)
         _currentStep     = State(initialValue: step)
         _currentDraftID  = State(initialValue: draftID)
         _originalStatus  = State(initialValue: originalStatus)
+        self.autoStart           = autoStart
         self.onSendToSomeoneElse = onSendToSomeoneElse
         self.onEditCard          = onEditCard
     }
@@ -103,7 +109,8 @@ struct CreateFlowView: View {
                                             currentStep = 0
                                         }
                                     },
-                                    onSubmittingToLOBChanged: { isSubmittingToLOB = $0 })
+                                    onSubmittingToLOBChanged: { isSubmittingToLOB = $0 },
+                                    autoStart: autoStart)
                 default:
                     Text("More steps coming soon")
                         .foregroundColor(.secondary)
@@ -111,6 +118,8 @@ struct CreateFlowView: View {
             }
             .navigationTitle(stepTitle)
             .navigationBarTitleDisplayMode(.inline)
+            // Quick send (Send Again with a chosen method): the Send step is invisible.
+            .toolbar(autoStart != nil ? .hidden : .automatic, for: .navigationBar)
             .toolbar {
                 // Left: step navigation arrows (hidden for immutable sent cards).
                 // Explicitly styled (not the system's default toolbar-button chrome).

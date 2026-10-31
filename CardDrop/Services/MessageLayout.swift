@@ -86,21 +86,22 @@ struct MessagePolygon {
         let noInkLeft  = w * (1 - (4.0 / 9.0 + 0.15 / 9.0))
 
         let bandDesignW: CGFloat = 1100
+        let bandDesignH: CGFloat = bandDesignW * 4 / 6 - 56 - 15
         let bandScale: CGFloat = 0.9
         let bandW: CGFloat = bandDesignW * bandScale
-        let bandX: CGFloat = 2820
-        let bandY: CGFloat = 940
-        let bandOffsetX: CGFloat = font == .print
-            ? noInkLeft + noInkWidth - 40 - bandW
-            : bandX
-        let bandOffsetY: CGFloat = font == .print ? 970 : bandY
+        let bandH: CGFloat = bandDesignH * bandScale
+        // Same band position for PRINT and SCRIPT: right edge 40px inside the
+        // address zone's right edge.
+        let bandOffsetX: CGFloat = noInkLeft + noInkWidth - 40 - bandW
+        // Top-right corner: top padding equals the band's right padding.
+        let bandOffsetY: CGFloat = w - (bandOffsetX + bandW)
 
         let leftX: CGFloat = 160
-        let topY:  CGFloat = font == .print ? 113  : 143
+        let topY:  CGFloat = font == .print ? 83   : 113
         let maxX:  CGFloat = 3910
-        let maxY:  CGFloat = font == .print ? 2616 : 2646
-        let noInkTop:  CGFloat = font == .print ? 1595 : 1625
-        let noInkLeftEdge: CGFloat = 2200
+        let maxY:  CGFloat = font == .print ? 2586 : 2616
+        let noInkTop:  CGFloat = font == .print ? 1565 : 1595
+        let noInkLeftEdge: CGFloat = 2190
 
         let polygon = MessagePolygon(
             maxX: maxX,
@@ -108,9 +109,9 @@ struct MessagePolygon {
             leftX: leftX,
             topY: topY,
             zones: [
-                Zone(yStart: topY,       yEnd: bandY + 3,     right: maxX),
-                Zone(yStart: bandY + 3,  yEnd: noInkTop + 3,  right: bandOffsetX - 40),
-                Zone(yStart: noInkTop + 3, yEnd: maxY,        right: noInkLeftEdge)
+                Zone(yStart: topY,                        yEnd: bandOffsetY + bandH + 27, right: bandOffsetX - 40),
+                Zone(yStart: bandOffsetY + bandH + 27,    yEnd: noInkTop + 3,             right: maxX),
+                Zone(yStart: noInkTop + 3,                yEnd: maxY,                     right: noInkLeftEdge)
             ],
             fontSize:   font == .print ? 154 : 176,
             lineHeight: font == .print ? 164 : 179,

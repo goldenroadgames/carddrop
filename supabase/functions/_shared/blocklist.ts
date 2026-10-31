@@ -1,5 +1,10 @@
-// Word blocklist (profanity). The word list lives in zz_config
+// Word blocklist (profanity and slurs). The word list lives in zz_config
 // (moderation_blocklist, comma separated) and is read by moderation.ts.
+// An entry with spaces ("porch monkey") is a phrase: its words must appear next
+// to each other, in order, and each word gets the same swaps, wildcards and
+// stretched letters as a single word. Words in a phrase may be separated by
+// spaces, dots, dashes, underscores or apostrophes ("porch-monkey" matches).
+// Phrase entries need at least two words, each two or more letters.
 //
 // Matching rules:
 //  - Whole words only ("pussycat", "class" are fine). A word is a run of letters
@@ -25,18 +30,28 @@
 const SWAPS: Record<string, string> = { "@": "a", "$": "s", "1": "i", "!": "i", "0": "o", "3": "e", "5": "s", "4": "a" };
 
 type Entry = { word: string; re: RegExp };
-export type Blocklist = Entry[];
+type Words = Entry[];
+export type Blocklist = { words: Words; phrases: Words[] };
 
-export function compileBlocklist(raw: string): Blocklist {
-  const words = Array.from(
-    new Set(raw.toLowerCase().split(/[,\n]+/).map((w) => w.trim()).filter((w) => /^[a-z]{2,}$/.test(w))),
-  );
-  return words.map((word) => ({
+function toEntry(word: string): Entry {
+  return {
     word,
     re: new RegExp(
       "^" + word.replace(/(.)\1*/g, (run, c) => (run.length === 1 ? `${c}+` : `${c}{${run.length},}`)) + "$",
     ),
-  }));
+  };
+}
+
+export function compileBlocklist(raw: string): Blocklist {
+  const entries = Array.from(
+    new Set(raw.toLowerCase().split(/[,\n]+/).map((w) => w.trim().replace(/\s+/g, " ")).filter(Boolean)),
+  );
+  return {
+    words: entries.filter((w) => /^[a-z]{2,}$/.test(w)).map(toEntry),
+    phrases: entries
+      .filter((w) => /^[a-z]{2,}( [a-z]{2,})+$/.test(w))
+      .map((w) => w.split(" ").map(toEntry)),
+  };
 }
 
 // Symbols that can stand for a letter inside a word.
@@ -53,12 +68,12 @@ function viaWildcards(s: string): string {
   return s.replace(SYMBOL_RE, "*").replace(DIGIT_SWAPS, (c) => SWAPS[c]);
 }
 
-function matchesList(candidate: string, list: Blocklist): boolean {
+function matchesList(candidate: string, list: Words): boolean {
   const a = viaSwaps(candidate);
   return matchesNormalized(a, list) || (candidate !== a && matchesNormalized(viaWildcards(candidate), list));
 }
 
-function matchesNormalized(c: string, list: Blocklist): boolean {
+function matchesNormalized(c: string, list: Words): boolean {
   if (c.length < 2) return false;
   if (!c.includes("*")) return list.some((e) => e.re.test(c));
   if (c.replace(/\*/g, "").length < 2) return false;
@@ -67,15 +82,29 @@ function matchesNormalized(c: string, list: Blocklist): boolean {
   );
 }
 
-function matchesEither(candidate: string, list: Blocklist): boolean {
+function matchesEither(candidate: string, list: Words): boolean {
   if (matchesList(candidate, list)) return true;
   const stripped = candidate.replace(/^[@$*#%&+^~=?!]+|[@$*#%&+^~=?!]+$/g, "");
   return stripped !== candidate && stripped.length > 0 && matchesList(stripped, list);
 }
 
-export function hasBlockedWord(text: string, list: Blocklist): boolean {
-  if (list.length === 0) return false;
+export function hasBlockedWord(text: string, blocklist: Blocklist): boolean {
+  const list = blocklist.words;
+  if (list.length === 0 && blocklist.phrases.length === 0) return false;
   const lower = text.toLowerCase();
+
+  // Phrases: the words of a listed phrase next to each other, in order.
+  if (blocklist.phrases.length > 0) {
+    const words = lower
+      .split(/[\s.\-_'\u2019]+/)
+      .map((t) => t.replace(/^[^a-z0-9@$*#%&+^~=]+|[^a-z0-9@$*#%&+^~=]+$/g, ""))
+      .filter(Boolean);
+    for (const phrase of blocklist.phrases) {
+      for (let i = 0; i + phrase.length <= words.length; i++) {
+        if (phrase.every((entry, k) => matchesEither(words[i + k], [entry]))) return true;
+      }
+    }
+  }
 
   // Whole words, with separators inside a word (. - _ / etc.) ignored or
   // splitting it. An apostrophe only splits.

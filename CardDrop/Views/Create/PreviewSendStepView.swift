@@ -19,6 +19,10 @@ private var isRunningInSimulator: Bool {
     #endif
 }
 
+// How "Send Again" on the Sent Card sheet was answered; the Send step starts that
+// send by itself when it opens.
+enum SendAgainMethod { case mail, email, text }
+
 struct SendOptionsView: View {
     @ObservedObject var draft: PostcardDraft
     let filteredImage: UIImage?
@@ -42,10 +46,18 @@ struct SendOptionsView: View {
     // button can also block dismissal while a postcard order is mid-submit,
     // not just the Finish button below.
     var onSubmittingToLOBChanged: (Bool) -> Void = { _ in }
+    // Set when the user chose Mail / Email / Message on the Sent Card sheet.
+    var autoStart: SendAgainMethod? = nil
 
     @EnvironmentObject private var authManager: AuthManager
 
     @State private var showMailComposer = false
+    @State private var autoStartDone = false
+    // Quick send (Send Again with a chosen method): set when a composer / account /
+    // payment screen finishes on its own, so its dismissal isn't taken as a cancel.
+    @State private var composerHandled = false
+    @State private var accountHandled = false
+    @State private var paymentHandled = false
     @State private var showMessageComposer = false
     @State private var isSending = false
     @State private var teaserImage: UIImage? = nil
@@ -57,14 +69,10 @@ struct SendOptionsView: View {
     @State private var showCreateAccount = false
     @State private var showVerifyEmail = false
     @State private var limitPrompt: LimitPrompt? = nil
-    @State private var showEmailRecipients = false
     // False on iPhones with no account in Apple's Mail app — the Email row is
     // hidden then (the Simulator always reports false, so it's exempted).
     @State private var mailAvailable = MFMailComposeViewController.canSendMail()
     @Environment(\.scenePhase) private var scenePhase
-    @State private var pendingEmailRecipients: [RecipientContact] = []
-    @State private var showMessageRecipients = false
-    @State private var pendingMessageRecipients: [RecipientContact] = []
     @State private var showMailPostcardFlow = false
     @State private var showLowResMailAlert = false
     // Free-postcard allowance (friends & family) — display only; refreshed
@@ -90,11 +98,12 @@ struct SendOptionsView: View {
     @State private var pendingMailRecipient: SavedMailingAddress?
     @State private var pendingMailPrice: PostcardPriceOption?
     @State private var postcardOrderConfirmed = false
+    @State private var isTurningOffWebPage = false
+    @State private var webPageOffFailed = false
     @State private var isSubmittingToLOB = false
     // True only while new files are being uploaded (and so checked), to show
     // the content-check line in the busy dialogs.
     @State private var checkingContent = false
-    @State private var checkingLOBContent = false
     @State private var showLOBSubmissionError = false
     @State private var lobSubmissionErrorMessage: String?
 
@@ -121,6 +130,7 @@ struct SendOptionsView: View {
     }
 
     @State private var face: CardFace = .front
+    @State private var showFullScreen = false
     @State private var previewScaleX: CGFloat = 1.0
     @State private var backRenderImage: UIImage? = nil
     @State private var back6x9RenderImage: UIImage? = nil
@@ -160,7 +170,7 @@ struct SendOptionsView: View {
         // it and opens the clone at Style It — same as "Copy & Edit" on the
         // sent-card detail sheet.
         Group {
-            if originalStatus == .sent {
+            if originalStatus == .sent && !quickMode {
                 Button(action: onEditCard) {
                     Text("Copy & Edit")
                         .font(.system(size: 17, weight: .semibold))
@@ -227,6 +237,13 @@ struct SendOptionsView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: maxImageWidth)
+                    // Expand button, lower left, on every face (only the front can have the white border).
+                    .overlay(alignment: .bottomLeading) {
+                        let inset = face == .front && draft.border == .whiteBorder
+                        CardExpandButton { showFullScreen = true }
+                            .padding(.leading, inset ? 28 : 12)
+                            .padding(.bottom, inset ? 24 : 12)
+                    }
                     .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 4)
                     .scaleEffect(x: previewScaleX, y: 1)
                     .onTapGesture { flipPreview() }
@@ -244,6 +261,18 @@ struct SendOptionsView: View {
             .padding(.bottom, 10)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .systemGroupedBackground))
+            .opacity(quickMode ? 0 : 1)
+            .allowsHitTesting(!quickMode)
+            .fullScreenCover(isPresented: $showFullScreen) {
+                CardFullScreenViewer(
+                    faces: [
+                        CardViewerFace(image: teaserImage ?? filteredImage, label: nil),
+                        CardViewerFace(image: backRenderImage, label: "4x6 Standard Size"),
+                        CardViewerFace(image: back6x9RenderImage, label: "6x9 Deluxe Size")
+                    ],
+                    startIndex: face.rawValue
+                )
+            }
             .overlay {
                 if isSending {
                     ZStack {
@@ -265,7 +294,7 @@ struct SendOptionsView: View {
                 }
             }
             .alert("Send Failed", isPresented: $showSendErrorAlert) {
-                Button("OK", role: .cancel) {}
+                Button("OK", role: .cancel) { quickAbort() }
             } message: {
                 Text(sendError ?? "Something went wrong. Please try again.")
             }
@@ -282,6 +311,21 @@ struct SendOptionsView: View {
             teaserImage       = freshFrontImage  ?? draftManager.loadFront(for: draft.cardID)
             backRenderImage   = freshBackImage   ?? draftManager.loadBack(for: draft.cardID)
             back6x9RenderImage = freshBack6x9Image ?? draftManager.loadBack6x9(for: draft.cardID)
+
+            // Send Again with a chosen method: start it as if its row was tapped,
+            // after a short pause so the screen has settled (same pause the
+            // account / verify steps use before a composer appears).
+            if let method = autoStart, !autoStartDone {
+                autoStartDone = true
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    switch method {
+                    case .mail:  beginMailPostcard()
+                    case .email: requestDigitalSend(.email)
+                    case .text:  requestDigitalSend(.text)
+                    }
+                }
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { mailAvailable = MFMailComposeViewController.canSendMail() }
@@ -309,60 +353,60 @@ struct SendOptionsView: View {
             }
             hasSent = true
         }
-        .sheet(isPresented: $showMailComposer) {
+        .sheet(isPresented: $showMailComposer, onDismiss: {
+            if quickMode && !composerHandled { quickAbort() }
+            composerHandled = false
+        }) {
             if let result = cardSendResult {
                 MailComposeView(
                     cardURL: result.cardURL,
                     thumbnailURL: authManager.currentUserID.flatMap {
                         URL(string: "\(Secrets.supabaseURL)/storage/v1/object/public/card-images/\($0.lowercased())/\(result.cardID.uuidString.lowercased())_thumb.jpg")
                     },
-                    recipientEmails: pendingEmailRecipients.map(\.value),
+                    recipientEmails: [],
                     cardID: result.cardID,
                     senderNickname: draft.senderNickname.isEmpty ? nil : draft.senderNickname,
                     onSent: {
+                        composerHandled = true
                         Task {
-                            await insertEmailRecipients(entries: pendingEmailRecipients, cardID: result.cardID)
+                            await insertSendLog(method: "email", cardID: result.cardID)
                             onSaveSent()
                             onFinish()
                         }
                     },
                     onFailed: {
+                        composerHandled = true
                         sendError = "Mail failed to send. Please try again."
                         showSendErrorAlert = true
                     }
                 )
             }
         }
-        .sheet(isPresented: $showEmailRecipients) {
-            EmailRecipientsSheet(initialEmail: draft.recipientEmail) { entries in
-                performEmailSend(entries: entries)
-            }
-        }
-        .sheet(isPresented: $showMessageComposer) {
+        .sheet(isPresented: $showMessageComposer, onDismiss: {
+            if quickMode && !composerHandled { quickAbort() }
+            composerHandled = false
+        }) {
             if let result = cardSendResult {
                 MessageComposeView(
                     teaserImage: teaserImage,
                     cardURL: result.cardURL,
-                    recipients: pendingMessageRecipients.map(\.value),
+                    recipients: [],
                     cardID: result.cardID,
                     senderNickname: draft.senderNickname.isEmpty ? nil : draft.senderNickname,
                     onSent: {
+                        composerHandled = true
                         Task {
-                            await insertMessageRecipients(entries: pendingMessageRecipients, cardID: result.cardID)
+                            await insertSendLog(method: "text", cardID: result.cardID)
                             onSaveSent()
                             onFinish()
                         }
                     },
                     onFailed: {
+                        composerHandled = true
                         sendError = "Message failed to send. Please try again."
                         showSendErrorAlert = true
                     }
                 )
-            }
-        }
-        .sheet(isPresented: $showMessageRecipients) {
-            MessageRecipientsSheet(initialRecipient: draft.recipientPhone.isEmpty ? draft.recipientEmail : draft.recipientPhone) { entries in
-                performTextSend(entries: entries)
             }
         }
         .sheet(isPresented: $showVerifyEmailForDigital) {
@@ -377,6 +421,7 @@ struct SendOptionsView: View {
                 onCancel: {
                     showVerifyEmailForDigital = false
                     pendingDigitalSend = nil
+                    quickAbort()
                 }
             )
             .environmentObject(authManager)
@@ -398,6 +443,7 @@ struct SendOptionsView: View {
                 onCancel: {
                     showTermsSheet = false
                     pendingAfterTerms = nil
+                    quickAbort()
                 }
             )
         }
@@ -407,7 +453,7 @@ struct SendOptionsView: View {
                     showVerifyEmailForMail = false
                     requestMailPostcard()
                 },
-                onCancel: { showVerifyEmailForMail = false }
+                onCancel: { showVerifyEmailForMail = false; quickAbort() }
             )
             .environmentObject(authManager)
             .environmentObject(draftManager)
@@ -415,13 +461,16 @@ struct SendOptionsView: View {
         }
         .alert("Photo May Print Blurry", isPresented: $showLowResMailAlert) {
             Button("Continue") { showMailPostcardFlow = true }
-            Button("Cancel", role: .cancel) { }
+            Button("Cancel", role: .cancel) { quickAbort() }
         } message: {
             Text("This photo is lower resolution than recommended for a postcard and may print soft. It should still look fine as a digital card, which you can send instead.")
         }
         .task(id: showMailPostcardFlow) { postcardAllowance = await PostcardOrderService.fetchAllowance() }
         .task(id: postcardOrderConfirmed) { postcardAllowance = await PostcardOrderService.fetchAllowance() }
-        .sheet(isPresented: $showMailPostcardFlow) {
+        .sheet(isPresented: $showMailPostcardFlow, onDismiss: {
+            // Moving on to payment is not a cancel.
+            if quickMode && !showPostcardPayment { quickAbort() }
+        }) {
             PostcardAddressStepView(allowance: postcardAllowance) { sender, recipient, price in
                 pendingMailSender = sender
                 pendingMailRecipient = recipient
@@ -430,31 +479,30 @@ struct SendOptionsView: View {
                 showPostcardPayment = true
             }
         }
-        .sheet(isPresented: $showPostcardPayment) {
+        .sheet(isPresented: $showPostcardPayment, onDismiss: {
+            if quickMode && !paymentHandled { quickAbort() }
+            paymentHandled = false
+        }) {
             if let pendingMailSender, let pendingMailRecipient, let pendingMailPrice {
                 PostcardPaymentSheet(
                     cardID: draft.cardID,
                     sender: pendingMailSender,
                     recipient: pendingMailRecipient,
-                    price: pendingMailPrice
+                    price: pendingMailPrice,
+                    frontImage: teaserImage
                 ) { success, orderID in
+                    paymentHandled = true
                     showPostcardPayment = false
                     if success, let orderID {
                         Task { await submitPostcardOrder(orderID: orderID, size: pendingMailPrice.size) }
+                    } else {
+                        quickAbort()
                     }
                 }
             }
         }
-        .alert("Postcard Ordered", isPresented: $postcardOrderConfirmed) {
-            // Just dismiss the alert — stay on Send Options so the user can
-            // send to another recipient (digitally or by mail) before
-            // choosing to tap Finish themselves.
-            Button("OK") {}
-        } message: {
-            Text("Your postcard is on its way to being printed and mailed.")
-        }
         .alert("Postcard Not Sent", isPresented: $showLOBSubmissionError, presenting: lobSubmissionErrorMessage) { _ in
-            Button("OK") {}
+            Button("OK") { quickAbort() }
         } message: { message in
             Text(message)
         }
@@ -589,11 +637,13 @@ struct SendOptionsView: View {
             }
             .padding(.top, 8)
             .background(Color(uiColor: .systemGroupedBackground))
+            .opacity(quickMode ? 0 : 1)
+            .allowsHitTesting(!quickMode)
         }
 
         } // VStack
         .alert("No Photo", isPresented: $showMissingPhotoAlert) {
-            Button("OK", role: .cancel) {}
+            Button("OK", role: .cancel) { quickAbort() }
         } message: {
             Text("Add a photo before sending.")
         }
@@ -610,12 +660,16 @@ struct SendOptionsView: View {
                     else { showVerifyEmail = true }
                 },
                 secondaryButton: .cancel(Text("No")) {
-                    handleFinish()
+                    if quickMode { quickAbort() } else { handleFinish() }
                 }
             )
         }
-        .sheet(isPresented: $showCreateAccount) {
+        .sheet(isPresented: $showCreateAccount, onDismiss: {
+            if quickMode && !accountHandled { quickAbort() }
+            accountHandled = false
+        }) {
             SubscribeGateView(onSuccess: {
+                accountHandled = true
                 showCreateAccount = false
                 if pendingMailAfterAccountCreation {
                     pendingMailAfterAccountCreation = false
@@ -634,7 +688,7 @@ struct SendOptionsView: View {
                 .environmentObject(addressBook)
         }
         .sheet(isPresented: $showVerifyEmail) {
-            OTPVerificationView(onSuccess: { showVerifyEmail = false }, onCancel: { handleFinish() })
+            OTPVerificationView(onSuccess: { showVerifyEmail = false }, onCancel: { if quickMode { quickAbort() } else { handleFinish() } })
                 .environmentObject(authManager)
                 .environmentObject(draftManager)
                 .environmentObject(addressBook)
@@ -648,14 +702,85 @@ struct SendOptionsView: View {
                     VStack(spacing: 12) {
                         ProgressView()
                             .scaleEffect(1.2)
-                        Text("Submitting your postcard order…")
+                        // The server checks every order, reused render or not,
+                        // so this is true for the whole wait.
+                        Text("Checking your card meets our guidelines")
                             .font(.subheadline.weight(.medium))
                             .foregroundColor(.primary)
                             .multilineTextAlignment(.center)
-                        if checkingLOBContent {
-                            Text("Checking your card meets our guidelines")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
+                    }
+                    .padding(24)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    .padding(.horizontal, 48)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: isSubmittingToLOB)
+        .overlay {
+            // Custom (not a system alert, whose text can't be sized) so it
+            // matches the busy dialog above. OK just dismisses it — stay on
+            // Send Options so the user can send to another recipient
+            // (digitally or by mail) before choosing to tap Finish themselves.
+            if postcardOrderConfirmed {
+                ZStack {
+                    Color.black.opacity(0.35).ignoresSafeArea()
+                    VStack(spacing: 12) {
+                        Text("Postcard Ordered")
+                            .font(.headline)
+                            .foregroundColor(.primary)
+                            .multilineTextAlignment(.center)
+                        Text("Your postcard is on its way to being printed and mailed.")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.primary)
+                            .multilineTextAlignment(.center)
+                        // The last thing after payment and the print partner's acceptance:
+                        // the card's web page is on by default; the sender can turn it off
+                        // here or later on the Sent Card screen.
+                        Text("The QR code on the back opens a web page showing your card. You can turn that page off here or later on the Sent Card screen.")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.primary)
+                            .multilineTextAlignment(.center)
+                        Button {
+                            postcardOrderConfirmed = false
+                            webPageOffFailed = false
+                            // Quick send: done, back to the Sent Card sheet.
+                            if quickMode { onFinish() }
+                        } label: {
+                            Text("OK")
+                                .font(.system(size: 17, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Color.brandBlue)
+                                .foregroundColor(.white)
+                                .cornerRadius(999)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isTurningOffWebPage)
+                        .padding(.top, 4)
+                        Button {
+                            turnOffWebPage()
+                        } label: {
+                            Group {
+                                if isTurningOffWebPage {
+                                    ProgressView()
+                                } else {
+                                    Text("Turn Off Web Page")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundColor(.primary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color(.secondarySystemBackground))
+                            .cornerRadius(999)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isTurningOffWebPage)
+                        if webPageOffFailed {
+                            Text("Couldn't turn it off. Check your connection and try again.")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(.primary)
                                 .multilineTextAlignment(.center)
                         }
                     }
@@ -666,7 +791,46 @@ struct SendOptionsView: View {
                 .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: isSubmittingToLOB)
+        .animation(.easeInOut(duration: 0.2), value: postcardOrderConfirmed)
+    }
+
+    // "Turn Off Web Page" on the Postcard Ordered dialog. If the save fails the dialog
+    // stays open and says so: the QR is already printed, so the sender needs to know
+    // the page is still on.
+    private func turnOffWebPage() {
+        guard !isTurningOffWebPage else { return }
+        isTurningOffWebPage = true
+        webPageOffFailed = false
+        Task { @MainActor in
+            let ok = await CardWebPageService.setEnabled(false, cardID: draft.cardID)
+            isTurningOffWebPage = false
+            if ok {
+                postcardOrderConfirmed = false
+                if quickMode { onFinish() }
+            } else {
+                webPageOffFailed = true
+            }
+        }
+    }
+
+    // Quick send: this screen is invisible, so any cancel or failure closes it and
+    // the user is back on the Sent Card sheet. Plain close, not handleFinish(),
+    // which would save the card as an unsent draft.
+    private var quickMode: Bool { autoStart != nil }
+    private func quickAbort() { if quickMode { onFinish() } }
+
+    // The Mail Real Postcard row's tap, for a send started without tapping it:
+    // same three cases as the row (no account / unverified / ready).
+    private func beginMailPostcard() {
+        if authManager.isAnonymous {
+            pendingDigitalSend = nil
+            pendingMailAfterAccountCreation = true
+            showCreateAccount = true
+        } else if !authManager.isEmailVerified {
+            showVerifyEmailForMail = true
+        } else {
+            requestMailPostcard()
+        }
     }
 
     // Every path into Mail Real Postcard goes through here. A photo below the
@@ -803,24 +967,16 @@ struct SendOptionsView: View {
         Task { @MainActor in
             do {
                 try await CardUploadService.checkSendLimits()
-                performEmailSend(entries: [])
+                performEmailSend()
             } catch let error as CardUploadService.UploadError {
                 setLimitPrompt(for: error)
-            } catch {}
+            } catch { quickAbort() }
         }
     }
 
-    /// Splits a full name (e.g. from a contact lookup) into first/last, matching the
-    /// convention used for the To/From step's recipient fields.
-    private func splitName(_ name: String) -> (first: String, last: String) {
-        let parts = name.components(separatedBy: " ").filter { !$0.isEmpty }
-        return (parts.first ?? "", parts.dropFirst().joined(separator: " "))
-    }
-
-    private func performEmailSend(entries: [RecipientContact]) {
+    private func performEmailSend() {
         Task { @MainActor in
             await uploadAndSend {
-                pendingEmailRecipients = entries
                 if MFMailComposeViewController.canSendMail() {
                     showMailComposer = true
                 } else if isRunningInSimulator, let result = cardSendResult {
@@ -831,7 +987,7 @@ struct SendOptionsView: View {
                     // finish the same way onSent would, just skipping the
                     // composer UI itself.
                     Task {
-                        await insertEmailRecipients(entries: pendingEmailRecipients, cardID: result.cardID)
+                        await insertSendLog(method: "email", cardID: result.cardID)
                         onSaveSent()
                         onFinish()
                     }
@@ -840,44 +996,7 @@ struct SendOptionsView: View {
         }
     }
 
-    private func insertEmailRecipients(entries: [RecipientContact], cardID: UUID) async {
-        if entries.isEmpty { await insertSendLog(method: "email", cardID: cardID); return }
-        struct Row: Encodable {
-            let card_id: String
-            let email: String
-            let first_name: String?
-            let last_name: String?
-            let nickname: String?
-            let send_method: String
-        }
-        let nickname = draft.recipientNickname.trimmingCharacters(in: .whitespacesAndNewlines)
-        for entry in entries {
-            let (first, last) = splitName(entry.name)
-            let row = Row(
-                card_id: cardID.uuidString,
-                email: entry.value,
-                first_name: first.isEmpty ? nil : first,
-                last_name: last.isEmpty ? nil : last,
-                nickname: nickname.isEmpty ? nil : nickname,
-                send_method: "email"
-            )
-            try? await supabase
-                .from("card_recipients")
-                .insert(row)
-                .execute()
-            addressBook.saveIfNew(
-                name: entry.name,
-                nickname: nickname,
-                address: "",
-                email: entry.value,
-                phone: "",
-                role: .recipient,
-                nameIsAuthoritative: entry.isFromContactPicker
-            )
-        }
-    }
-
-    // Mirrors insertEmailRecipients/insertMessageRecipients — without this,
+    // Mirrors insertSendLog — without this,
     // a physical order's recipient never lands in card_recipients, so Send
     // History (which reads that table, see CardRecipientService) shows
     // nothing even though the card was successfully mailed.
@@ -919,17 +1038,16 @@ struct SendOptionsView: View {
         Task { @MainActor in
             do {
                 try await CardUploadService.checkSendLimits()
-                performTextSend(entries: [])
+                performTextSend()
             } catch let error as CardUploadService.UploadError {
                 setLimitPrompt(for: error)
-            } catch {}
+            } catch { quickAbort() }
         }
     }
 
-    private func performTextSend(entries: [RecipientContact]) {
+    private func performTextSend() {
         Task { @MainActor in
             await uploadAndSend {
-                pendingMessageRecipients = entries
                 if MFMessageComposeViewController.canSendText() {
                     showMessageComposer = true
                 } else if isRunningInSimulator, let result = cardSendResult {
@@ -937,7 +1055,7 @@ struct SendOptionsView: View {
                     // can't present the Messages composer, so mimic
                     // MessageComposeView's onSent completion directly.
                     Task {
-                        await insertMessageRecipients(entries: pendingMessageRecipients, cardID: result.cardID)
+                        await insertSendLog(method: "text", cardID: result.cardID)
                         onSaveSent()
                         onFinish()
                     }
@@ -962,46 +1080,6 @@ struct SendOptionsView: View {
         try? await supabase.from("card_recipients").insert(row).execute()
     }
 
-    private func insertMessageRecipients(entries: [RecipientContact], cardID: UUID) async {
-        if entries.isEmpty { await insertSendLog(method: "text", cardID: cardID); return }
-        struct Row: Encodable {
-            let card_id: String
-            let email: String?
-            let phone: String?
-            let first_name: String?
-            let last_name: String?
-            let nickname: String?
-            let send_method: String
-        }
-        let nickname = draft.recipientNickname.trimmingCharacters(in: .whitespacesAndNewlines)
-        for entry in entries {
-            let isEmail = entry.value.contains("@")
-            let (first, last) = splitName(entry.name)
-            let row = Row(
-                card_id: cardID.uuidString,
-                email: isEmail ? entry.value : nil,
-                phone: isEmail ? nil : entry.value,
-                first_name: first.isEmpty ? nil : first,
-                last_name: last.isEmpty ? nil : last,
-                nickname: nickname.isEmpty ? nil : nickname,
-                send_method: "text"
-            )
-            try? await supabase
-                .from("card_recipients")
-                .insert(row)
-                .execute()
-            addressBook.saveIfNew(
-                name: entry.name,
-                nickname: nickname,
-                address: "",
-                email: isEmail ? entry.value : "",
-                phone: isEmail ? "" : entry.value,
-                role: .recipient,
-                nameIsAuthoritative: entry.isFromContactPicker
-            )
-        }
-    }
-
     // Runs after a physical-mail order's payment is confirmed 'paid':
     // renders the size-correct front/back pair (rendering only happens
     // on-device, so this can't be done in the submit-to-lob edge function),
@@ -1014,7 +1092,6 @@ struct SendOptionsView: View {
         onSubmittingToLOBChanged(true)
         defer {
             isSubmittingToLOB = false
-            checkingLOBContent = false
             onSubmittingToLOBChanged(false)
         }
 
@@ -1028,7 +1105,6 @@ struct SendOptionsView: View {
             if let existing = try await CardUploadService.existingLOBExportURLs(cardID: draft.cardID, sizeLabel: sizeLabel) {
                 urls = existing
             } else {
-                checkingLOBContent = true
                 let lobSize: CardRenderer.LOBPostcardSize = size == .fourBySix ? .fourBySix : .sixByNine
                 guard let export = CardRenderer.renderLOBTestExport(draft: draft, filteredImage: filteredImage, size: lobSize),
                       let frontData = export.front.jpegData(compressionQuality: 0.88),
@@ -1074,8 +1150,12 @@ struct SendOptionsView: View {
             onSaveSent()
             postcardOrderConfirmed = true
         } catch {
-            let genericMessage = "Sorry, we could not mail your postcard - your credit card was not charged. Please try again, or contact support if this keeps happening."
-            lobSubmissionErrorMessage = "\(genericMessage)\n\n\(error.localizedDescription)"
+            if case PostcardOrderServiceError.refused(let reason) = error {
+                lobSubmissionErrorMessage = "Your credit card was not charged.\n\n\(reason)"
+            } else {
+                let genericMessage = "Sorry, we could not mail your postcard - your credit card was not charged. Please try again, or contact support if this keeps happening."
+                lobSubmissionErrorMessage = "\(genericMessage)\n\n\(error.localizedDescription)"
+            }
             showLOBSubmissionError = true
         }
     }
@@ -1118,7 +1198,18 @@ struct SendOptionsView: View {
         if cardSendResult != nil {
             if originalStatus == .sent {
                 isSending = true
-                let check = try? await CardUploadService.checkResend(cardID: draft.cardID)
+                var check: CardUploadService.ResendCheck?
+                do {
+                    check = try await CardUploadService.checkResend(cardID: draft.cardID)
+                } catch CardUploadService.UploadError.rateLimited(let window) {
+                    // Send-rate cap reached: say so instead of sharing the link.
+                    isSending = false
+                    sendError = CardUploadService.UploadError.rateLimited(window: window).errorDescription ?? "Please try again later."
+                    showSendErrorAlert = true
+                    return
+                } catch {
+                    check = nil
+                }
                 isSending = false
                 switch check {
                 case .unavailable:
@@ -1215,16 +1306,19 @@ struct MailComposeView: UIViewControllerRepresentable {
         let from = senderNickname?.isEmpty == false ? senderNickname! : "You"
         vc.setSubject("\(from) sent a CardDrop")
 
+        // The shown address stays clean; the links carry ?mode=email so the card
+        // page can count how it was reached.
         let url = cardURL.absoluteString
+        let linkURL = url + "?mode=email"
         let imageHTML = thumbnailURL.map {
-            "<p style=\"margin:0 0 14px;\"><a href=\"\(url)\"><img src=\"\($0.absoluteString)\" alt=\"Your CardDrop\" style=\"width:100%;max-width:600px;height:auto;border-radius:10px;border:0;\"></a></p>"
+            "<p style=\"margin:0 0 14px;\"><a href=\"\(linkURL)\"><img src=\"\($0.absoluteString)\" alt=\"Your CardDrop\" style=\"width:100%;max-width:600px;height:auto;border-radius:10px;border:0;\"></a></p>"
         } ?? ""
         let html = """
         <html>
         <body style="font-family:-apple-system,Helvetica,sans-serif;max-width:600px;margin:0 auto;padding:20px;color:#222;text-align:center;">
         \(imageHTML)
         <p style="font-size:15px;margin:0 0 12px;">Tap to open it</p>
-        <p style="font-size:14px;margin:0;"><a href="\(url)" style="color:#0066FF;">\(url)</a></p>
+        <p style="font-size:14px;margin:0;"><a href="\(linkURL)" style="color:#0066FF;">\(url)</a></p>
         </body>
         </html>
         """
@@ -1271,7 +1365,7 @@ struct MessageComposeView: UIViewControllerRepresentable {
         vc.messageComposeDelegate = context.coordinator
         if !recipients.isEmpty { vc.recipients = recipients }
         let from = senderNickname?.isEmpty == false ? senderNickname! : "You"
-        vc.body = "\(from) sent a CardDrop\nTap to open it.\n\(cardURL.absoluteString)"
+        vc.body = "\(from) sent a CardDrop\nTap to open it.\n\(cardURL.absoluteString)?mode=messages"
         if let img = teaserImage {
             let thumbnail = PostcardHTMLGenerator.scaledForThumbnail(img)
             if let data = thumbnail.jpegData(compressionQuality: 0.7) {
@@ -1434,266 +1528,6 @@ struct CustomTextBorderView: View {
         // Top-left arc: center (t/2+r, t/2+r), starts at 180°, direction starts at 270°
         let α = min(dist / arc, 1)
         return arcPt(t/2+r, t/2+r, startDeg: 180, α: α, baseDeg: 270)
-    }
-}
-
-// MARK: - Email Recipients Sheet
-
-private struct SlotIndex: Identifiable { let id: Int }
-
-/// A digital-send recipient captured from either free-text entry or a contact lookup.
-/// `name` is empty when the recipient was typed in rather than picked from Contacts.
-/// `isFromContactPicker` is true only when `value` still matches what the picker set —
-/// if the user edits the field afterward, it self-corrects to false since the two no
-/// longer match, and `name` should then be treated as stale/unreliable.
-struct RecipientContact {
-    let name: String
-    let value: String
-    let isFromContactPicker: Bool
-}
-
-struct EmailRecipientsSheet: View {
-    let initialEmail: String
-    var onSend: ([RecipientContact]) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var emails: [String]
-    @State private var names: [String]
-    @State private var contactPickedEmails: [Int: String] = [:]
-    @State private var pickerSlot: SlotIndex? = nil
-
-    private let slotCount = 6
-
-    init(initialEmail: String, onSend: @escaping ([RecipientContact]) -> Void) {
-        self.initialEmail = initialEmail
-        self.onSend = onSend
-        var arr = Array(repeating: "", count: 6)
-        if !initialEmail.isEmpty { arr[0] = initialEmail }
-        _emails = State(initialValue: arr)
-        _names = State(initialValue: Array(repeating: "", count: 6))
-    }
-
-    private func isValidEmail(_ s: String) -> Bool {
-        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return true }
-        let pattern = #"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$"#
-        return t.range(of: pattern, options: .regularExpression) != nil
-    }
-
-    private var validEntries: [RecipientContact] {
-        emails.indices.compactMap { index in
-            let trimmedEmail = emails[index].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedEmail.isEmpty, isValidEmail(trimmedEmail) else { return nil }
-            let isFromPicker = contactPickedEmails[index] == trimmedEmail
-            return RecipientContact(
-                name: names[index].trimmingCharacters(in: .whitespacesAndNewlines),
-                value: trimmedEmail,
-                isFromContactPicker: isFromPicker
-            )
-        }
-    }
-
-    private var hasInvalidEntry: Bool {
-        emails.contains {
-            let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !t.isEmpty && !isValidEmail(t)
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(0..<slotCount, id: \.self) { i in
-                        emailRow(index: i)
-                    }
-                } header: {
-                    Text("To")
-                        .font(.system(size: 13, weight: .regular))
-                        .textCase(.none)
-                } footer: {
-                    if hasInvalidEntry {
-                        Text("Fix invalid email addresses before sending.")
-                            .foregroundColor(.red)
-                    }
-                }
-            }
-            .navigationTitle("Send via Email")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                toolbarPillItem("Cancel", placement: .cancellationAction, style: .bare) { dismiss() }
-                toolbarPillItem("Send", placement: .confirmationAction, emphasis: .primary, style: .bare, isDisabled: hasInvalidEntry) {
-                    onSend(validEntries)
-                    dismiss()
-                }
-            }
-            .sheet(item: $pickerSlot) { slot in
-                ContactPickerView { name, _, email, _ in
-                    if !email.isEmpty {
-                        emails[slot.id] = email
-                        names[slot.id] = name
-                        contactPickedEmails[slot.id] = email
-                    }
-                }
-            }
-        }
-        .dynamicTypeSize(.medium ... .xxxLarge)
-    }
-
-    @ViewBuilder
-    private func emailRow(index: Int) -> some View {
-        HStack(spacing: 8) {
-            Button {
-                pickerSlot = SlotIndex(id: index)
-            } label: {
-                Image(systemName: "person.crop.circle.badge.plus")
-                    .foregroundColor(.accentColor)
-                    .frame(minWidth: 36, minHeight: 36)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            let trimmed = emails[index].trimmingCharacters(in: .whitespacesAndNewlines)
-            let isInvalid = !trimmed.isEmpty && !isValidEmail(trimmed)
-
-            TextField(index == 0 ? "Recipient email" : "Add another email",
-                      text: $emails[index])
-                .keyboardType(.emailAddress)
-                .autocapitalization(.none)
-                .autocorrectionDisabled()
-                .foregroundColor(isInvalid ? .red : .primary)
-        }
-    }
-}
-
-// MARK: - Message Recipients Sheet
-
-struct MessageRecipientsSheet: View {
-    let initialRecipient: String
-    var onSend: ([RecipientContact]) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var recipients: [String]
-    @State private var names: [String]
-    @State private var contactPickedValues: [Int: String] = [:]
-    @State private var pickerSlot: SlotIndex? = nil
-
-    private let slotCount = 6
-
-    init(initialRecipient: String, onSend: @escaping ([RecipientContact]) -> Void) {
-        self.initialRecipient = initialRecipient
-        self.onSend = onSend
-        var arr = Array(repeating: "", count: 6)
-        if !initialRecipient.isEmpty { arr[0] = initialRecipient }
-        _recipients = State(initialValue: arr)
-        _names = State(initialValue: Array(repeating: "", count: 6))
-    }
-
-    private func isValidEmail(_ s: String) -> Bool {
-        let pattern = #"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$"#
-        return s.range(of: pattern, options: .regularExpression) != nil
-    }
-
-    private func isValidPhone(_ s: String) -> Bool {
-        let digits = s.filter { $0.isNumber }
-        guard digits.count >= 7 else { return false }
-        let pattern = #"^\+?[\d\s\-().]{7,}$"#
-        return s.range(of: pattern, options: .regularExpression) != nil
-    }
-
-    private func isValid(_ s: String) -> Bool {
-        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return true }
-        return t.contains("@") ? isValidEmail(t) : isValidPhone(t)
-    }
-
-    private var validEntries: [RecipientContact] {
-        recipients.indices.compactMap { index in
-            let trimmed = recipients[index].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, isValid(trimmed) else { return nil }
-            let isFromPicker = contactPickedValues[index] == trimmed
-            return RecipientContact(
-                name: names[index].trimmingCharacters(in: .whitespacesAndNewlines),
-                value: trimmed,
-                isFromContactPicker: isFromPicker
-            )
-        }
-    }
-
-    private var hasInvalidEntry: Bool {
-        recipients.contains {
-            let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !t.isEmpty && !isValid(t)
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(0..<slotCount, id: \.self) { i in
-                        recipientRow(index: i)
-                    }
-                } header: {
-                    Text("To")
-                        .font(.system(size: 13, weight: .regular))
-                        .textCase(.none)
-                } footer: {
-                    if hasInvalidEntry {
-                        Text("Fix invalid entries before sending.")
-                            .foregroundColor(.red)
-                    } else {
-                        Text("Enter phone numbers or email addresses.")
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-            .navigationTitle("Send via Messages")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                toolbarPillItem("Cancel", placement: .cancellationAction, style: .bare) { dismiss() }
-                toolbarPillItem("Send", placement: .confirmationAction, emphasis: .primary, style: .bare, isDisabled: hasInvalidEntry) {
-                    onSend(validEntries)
-                    dismiss()
-                }
-            }
-            .sheet(item: $pickerSlot) { slot in
-                ContactPickerView { name, _, email, phone in
-                    let value = phone.isEmpty ? email : phone
-                    if !value.isEmpty {
-                        recipients[slot.id] = value
-                        names[slot.id] = name
-                        contactPickedValues[slot.id] = value
-                    }
-                }
-            }
-        }
-        .dynamicTypeSize(.medium ... .xxxLarge)
-    }
-
-    @ViewBuilder
-    private func recipientRow(index: Int) -> some View {
-        HStack(spacing: 8) {
-            Button {
-                pickerSlot = SlotIndex(id: index)
-            } label: {
-                Image(systemName: "person.crop.circle.badge.plus")
-                    .foregroundColor(.accentColor)
-                    .frame(minWidth: 36, minHeight: 36)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            let trimmed = recipients[index].trimmingCharacters(in: .whitespacesAndNewlines)
-            let isInvalid = !trimmed.isEmpty && !isValid(trimmed)
-
-            TextField(index == 0 ? "Phone or email" : "Add another",
-                      text: $recipients[index])
-                .keyboardType(.emailAddress)
-                .autocapitalization(.none)
-                .autocorrectionDisabled()
-                .foregroundColor(isInvalid ? .red : .primary)
-        }
     }
 }
 

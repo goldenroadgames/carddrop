@@ -59,14 +59,10 @@ struct PostcardBackCanvas6x9: View {
         let bandH: CGFloat = bandDesignH * bandScale
         let bandX: CGFloat = 2820
         let bandY: CGFloat = 940
-        // Band's actual drawn position. PRINT computes it from the no-ink
-        // zone (right edge flush with the gray rectangle's right edge, which
-        // is itself inset 40px from the raw no-ink zone's right edge — see
-        // InkZoneContent6x9); SCRIPT uses the original fixed bandX/bandY —
-        // the two fonts' message-polygon geometry were tuned independently
-        // (saved 2026-09-09 for SCRIPT, 2026-09-25 for PRINT) and were never
-        // reconciled to share one band-position formula, so this keeps each
-        // exactly as it was measured rather than guessing they're equivalent.
+        // Band's actual drawn position, from MessagePolygon.sixByNine — the
+        // same position for PRINT and SCRIPT: right edge 40px inside the
+        // no-ink zone's right edge, in the card's top-right corner with equal
+        // top and right padding.
         let geometry = MessagePolygon.sixByNine(font: draft.messageFont, size: size)
         let bandOffsetX = geometry.bandOffsetX
         let bandOffsetY = geometry.bandOffsetY

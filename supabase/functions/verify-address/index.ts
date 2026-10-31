@@ -1,4 +1,5 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { firstUnsupportedCountry, NOT_SUPPORTED_DETAIL } from "../_shared/mailCountry.ts";
 
 // Verifies a saved mailing address (user_address_book row) against LOB's
 // US address-verification API, and caches the result on the row so the
@@ -36,6 +37,10 @@ Deno.serve(async (req) => {
 
     if (fetchError || !address) return json({ error: "address_not_found" }, 404);
     if (address.user_id !== user.id) return json({ error: "unauthorized" }, 403);
+    // Before any LOB call (each lookup costs money).
+    if (await firstUnsupportedCountry(supabase, [address.country]) !== null) {
+      return json({ error: "country_not_supported", detail: NOT_SUPPORTED_DETAIL }, 400);
+    }
     if (!address.street || !address.city || !address.state || !address.zip) {
       return json({ error: "incomplete_address" }, 400);
     }

@@ -288,6 +288,7 @@ Deno.serve(async (req) => {
         back_ink_message:   backInkMessage   ?? null,
         design_features:    designFeatures   ?? null,
         expires_at:         expiresAt,
+        web_page_enabled:   true,   // a digital send always puts the web page (back) on
         sent_at:            new Date().toISOString(),
         purged_at:          null,   // a card re-sent after expiry cleanup is live again
       });

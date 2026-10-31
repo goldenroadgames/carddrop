@@ -13,18 +13,20 @@ private extension View {
     func blackHalo() -> some View {
         self
             .foregroundColor(Color(red: 1.0, green: 0.886, blue: 0.118))
-            .shadow(color: .black, radius: 0, x: 0.35, y: 0.35)
-            .shadow(color: .black, radius: 0, x: -0.35, y: 0.35)
-            .shadow(color: .black, radius: 0, x: 0.35, y: -0.35)
-            .shadow(color: .black, radius: 0, x: -0.35, y: -0.35)
-            .shadow(color: .black, radius: 0, x: 0.85, y: 0)
-            .shadow(color: .black, radius: 0, x: -0.85, y: 0)
-            .shadow(color: .black, radius: 0, x: 0, y: 0.85)
-            .shadow(color: .black, radius: 0, x: 0, y: -0.85)
-            .shadow(color: .black, radius: 0, x: 0.6, y: 0.6)
-            .shadow(color: .black, radius: 0, x: -0.6, y: 0.6)
-            .shadow(color: .black, radius: 0, x: 0.6, y: -0.6)
-            .shadow(color: .black, radius: 0, x: -0.6, y: -0.6)
+            // The 12 radius-0 shadows below made the black outline. Switched off
+            // now that the label sits on a black pill; kept in case that changes.
+            // .shadow(color: .black, radius: 0, x: 0.35, y: 0.35)
+            // .shadow(color: .black, radius: 0, x: -0.35, y: 0.35)
+            // .shadow(color: .black, radius: 0, x: 0.35, y: -0.35)
+            // .shadow(color: .black, radius: 0, x: -0.35, y: -0.35)
+            // .shadow(color: .black, radius: 0, x: 0.85, y: 0)
+            // .shadow(color: .black, radius: 0, x: -0.85, y: 0)
+            // .shadow(color: .black, radius: 0, x: 0, y: 0.85)
+            // .shadow(color: .black, radius: 0, x: 0, y: -0.85)
+            // .shadow(color: .black, radius: 0, x: 0.6, y: 0.6)
+            // .shadow(color: .black, radius: 0, x: -0.6, y: 0.6)
+            // .shadow(color: .black, radius: 0, x: 0.6, y: -0.6)
+            // .shadow(color: .black, radius: 0, x: -0.6, y: -0.6)
     }
 }
 
@@ -224,7 +226,7 @@ struct ChoosePhotoStepView: View {
             .presentationBackgroundInteraction(.enabled)
             .ignoresSafeArea()
         }
-        .sheet(isPresented: $showGetInspired) {
+        .sheetOrFullScreenOnPad(isPresented: $showGetInspired) {
             InspireGalleryView()
                 .presentationBackground(Color(.systemBackground))
         }
@@ -482,11 +484,13 @@ struct ChoosePhotoStepView: View {
                 contactPickedNickname = draft.recipientNickname
                 draft.recipientFirstName = info.firstName
                 draft.recipientLastName  = info.lastName
-                draft.recipientStreet    = info.street
-                draft.recipientCity      = info.city
-                draft.recipientState     = info.state
-                draft.recipientZip       = info.zip
-                draft.recipientCountry   = info.country
+                // Mailing is US-only: a non-US contact address isn't carried over
+                // (the name still works for a digital card).
+                draft.recipientStreet    = info.isUSAddress ? info.street : ""
+                draft.recipientCity      = info.isUSAddress ? info.city : ""
+                draft.recipientState     = info.isUSAddress ? info.state : ""
+                draft.recipientZip       = info.isUSAddress ? info.zip : ""
+                draft.recipientCountry   = info.isUSAddress ? info.country : ""
                 draft.recipientEmail     = info.email
                 draft.recipientPhone     = info.phone
             }
@@ -578,25 +582,22 @@ struct ChoosePhotoStepView: View {
                 isPickerPresented = false
                 showGetInspired = true
             } label: {
-                // Mirrored invisible icon on the right balances the real
-                // one on the left, so the HStack is symmetric and "Get
-                // Inspired" lands exactly centered on the viewport — the
-                // real icon then makes the visible cluster read as
-                // off-center, which is the intended effect.
+                // Black text on a gold pill hugging the icon and the words; the
+                // whole pill is centered on the viewport.
                 HStack(spacing: 6) {
                     Image(systemName: "sparkles")
                         .font(.system(size: 22, weight: .semibold))
-                        .blackHalo()
+                        .foregroundColor(.black)
                     Text("Get Inspired")
                         .font(.system(size: 22, weight: .semibold))
-                        .blackHalo()
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 22, weight: .semibold))
-                        .opacity(0)
+                        .foregroundColor(.black)
                 }
+                .padding(.horizontal, 17)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(Color(red: 1.0, green: 0.886, blue: 0.118)))
             }
             .buttonStyle(.plain)
-            .offset(y: -5)
+            .offset(y: -10)
         }
         .fullScreenCover(isPresented: $isCameraPresented) {
             CameraCaptureView(
@@ -727,23 +728,7 @@ struct ChoosePhotoStepView: View {
     }
 
     private func imageAreaSize(in frameSize: CGSize) -> CGSize {
-        let fractions: (x: Double, y: Double)
-        switch draft.border {
-        case .fullBleed:   return frameSize
-        case .whiteBorder:
-            switch draft.orientation {
-            case .landscape: fractions = (0.25/6.0, 0.25/4.0)
-            case .portrait:  fractions = (0.25/4.0, 0.25/6.0)
-            }
-        case .customText, .decorative:
-            switch draft.orientation {
-            case .landscape: fractions = (3.0/8.0/6.0, 3.0/8.0/4.0)
-            case .portrait:  fractions = (3.0/8.0/4.0, 3.0/8.0/6.0)
-            }
-        }
-        let insetX = frameSize.width  * fractions.x
-        let insetY = frameSize.height * fractions.y
-        return CGSize(width: frameSize.width - 2 * insetX, height: frameSize.height - 2 * insetY)
+        draft.imageAreaSize(in: frameSize)
     }
 }
 

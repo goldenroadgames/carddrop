@@ -186,19 +186,6 @@ class DraftManager: ObservableObject {
         loadImageDataFromDisk(name: "\(cardID.uuidString)_back6x9")
     }
 
-    @MainActor
-    func restoreFromServer(cardID: UUID, recipientName: String, sentAt: Date, isLandscape: Bool) {
-        guard !drafts.contains(where: { $0.cardID == cardID }) else { return }
-        var snapshot = PostcardDraftSnapshot.makeRestored(
-            cardID: cardID,
-            recipientName: recipientName,
-            sentAt: sentAt,
-            isLandscape: isLandscape
-        )
-        drafts.append(snapshot)
-        persistIndex()
-    }
-
     func saveFront(_ image: UIImage, cardID: UUID) {
         saveImageToDisk(image, name: "\(cardID.uuidString)_front", quality: 0.88)
     }

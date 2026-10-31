@@ -1,5 +1,6 @@
 import SwiftUI
 import Photos
+import MessageUI
 
 // Opens when a Sent card is tapped — a summary/hub for that card instead of
 // dropping straight back into the Create flow's Send step: preview, who it
@@ -7,7 +8,6 @@ import Photos
 // again to someone new, copy the design into a fresh draft, or just close).
 struct SentCardDetailSheet: View {
     let snapshot: PostcardDraftSnapshot
-    let onSendAgain: (PostcardDraftSnapshot) -> Void
     let onCopyAndEdit: (PostcardDraft) -> Void
 
     @EnvironmentObject private var draftManager: DraftManager
@@ -17,6 +17,25 @@ struct SentCardDetailSheet: View {
     @State private var back6x9Image: UIImage? = nil
     @State private var face: CardFace = .front
     @State private var scaleX: CGFloat = 1.0
+    @State private var showFullScreen = false
+    @State private var showWebCard = false
+    @State private var showSendAgainChoice = false
+    // This card's web page: the sender's own on/off switch (cards.web_page_enabled)
+    // and when its link expires (cards.expires_at), both read with the history.
+    @State private var webPageEnabled = true
+    @State private var linkExpiresAt: Date? = nil
+    @State private var showReviveConfirm = false
+    @State private var isReviving = false
+    @State private var reviveFailed = false
+    @State private var webPageErrorShown = false
+    // Send Again with a chosen method, run from this sheet so closing it (done or
+    // cancelled) lands back here.
+    private struct QuickSend: Identifiable {
+        let id = UUID()
+        let draft: PostcardDraft
+        let method: SendAgainMethod
+    }
+    @State private var quickSend: QuickSend? = nil
 
     // Front -> 6x9 back -> loop, cycling forward on every tap. Only the 6x9
     // back is shown here (not the 4x6) — this sheet is meant to show off the
@@ -42,6 +61,66 @@ struct SentCardDetailSheet: View {
     @State private var showRepliesOffChoice = false
     @State private var replyToDelete: CardReply? = nil
     @State private var repliesErrorShown = false
+
+    private var mailCanSend: Bool {
+        #if targetEnvironment(simulator)
+        true
+        #else
+        MFMailComposeViewController.canSendMail()
+        #endif
+    }
+
+    // "Send Again" opens the REAL saved card (same cardID) at the Send step. No
+    // clone: a clone would get a fresh cardID with no baked {cardID}_front.jpg on
+    // disk, so the preview/upload would fall back to the raw unstyled photo
+    // instead of the actual styled card that was sent.
+    private func sendAgain(_ method: SendAgainMethod) {
+        showSendAgainChoice = false
+        let (draft, _) = draftManager.load(snapshot)
+        quickSend = QuickSend(draft: draft, method: method)
+    }
+
+    // Custom dialog (not a system confirmationDialog, whose text can't be sized),
+    // same look as the other message dialogs.
+    @ViewBuilder private var sendAgainDialog: some View {
+        if showSendAgainChoice {
+            ZStack {
+                Color.black.opacity(0.35).ignoresSafeArea()
+                VStack(spacing: 12) {
+                    Text("Send this card again")
+                        .font(.headline)
+                        .foregroundColor(.primary)
+                        .multilineTextAlignment(.center)
+                    sendAgainOption("Mail Real Postcard") { sendAgain(.mail) }
+                    // Same rule as the Send step: Email only when Mail can send (or in the Simulator).
+                    if mailCanSend { sendAgainOption("Email") { sendAgain(.email) } }
+                    sendAgainOption("Text Message") { sendAgain(.text) }
+                    sendAgainOption("Cancel") { showSendAgainChoice = false }
+                }
+                .padding(24)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .padding(.horizontal, 48)
+            }
+            .transition(.opacity)
+        }
+    }
+
+    private func sendAgainOption(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(.primary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(Color(.secondarySystemBackground))
+                .cornerRadius(999)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var webCardURL: URL? {
+        snapshot.cardID.flatMap { URL(string: "https://carddropapp.com/card/\($0.uuidString)?mode=app") }
+    }
 
     private var hasWhiteBorder: Bool { snapshot.borderStyle == PostcardBorder.whiteBorder.rawValue }
 
@@ -73,6 +152,24 @@ struct SentCardDetailSheet: View {
                 actionBar
             }
         }
+        .fullScreenCover(isPresented: $showFullScreen) {
+            CardFullScreenViewer(
+                faces: [
+                    CardViewerFace(image: frontImage, label: nil),
+                    CardViewerFace(image: back6x9Image, label: nil)
+                ],
+                startIndex: face.rawValue
+            )
+        }
+        .sheet(isPresented: $showWebCard) {
+            if let url = webCardURL {
+                SafariView(url: url).ignoresSafeArea()
+            }
+        }
+        .overlay { sendAgainDialog }
+        .animation(.easeInOut(duration: 0.2), value: showSendAgainChoice)
+        .overlay { reviveDialog }
+        .animation(.easeInOut(duration: 0.2), value: showReviveConfirm)
         .confirmationDialog("Turn off replies for this card?", isPresented: $showRepliesOffChoice, titleVisibility: .visible) {
             Button("Hide existing replies") { setCardReplies(false, deleteExisting: false) }
             Button("Delete existing replies", role: .destructive) { setCardReplies(false, deleteExisting: true) }
@@ -99,24 +196,35 @@ struct SentCardDetailSheet: View {
         } message: {
             Text("Check your connection and try again.")
         }
-        .task {
-            frontImage   = snapshot.cardID.flatMap { draftManager.loadFront(for: $0) }
-            back6x9Image = snapshot.cardID.flatMap { draftManager.loadBack6x9(for: $0) }
-            guard let cardID = snapshot.cardID else { isLoading = false; return }
-            async let history   = (try? CardRecipientService.fetchHistory(for: cardID)) ?? []
-            async let reacts    = (try? CardReplyService.fetchReactions(for: cardID)) ?? []
-            async let allReplies = (try? CardReplyService.fetchReplies(for: cardID)) ?? []
-            async let cardFlag  = CardReplyService.cardRepliesEnabled(for: cardID)
-            async let expired   = CardRecipientService.isExpiredOnServer(cardID)
-            async let opened    = CardReplyService.fetchFirstOpened(for: cardID)
-            recipients = await history
-            reactions  = await reacts
-            replies    = await allReplies
-            cardRepliesEnabled = await cardFlag
-            expiredOnServer = await expired
-            openedAt = await opened
-            isLoading  = false
+        .alert("Couldn't update the web page", isPresented: $webPageErrorShown) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Check your connection and try again.")
         }
+        .task { await loadDetails() }
+    }
+
+    private func loadDetails() async {
+        frontImage   = snapshot.cardID.flatMap { draftManager.loadFront(for: $0) }
+        back6x9Image = snapshot.cardID.flatMap { draftManager.loadBack6x9(for: $0) }
+        guard let cardID = snapshot.cardID else { isLoading = false; return }
+        async let history   = (try? CardRecipientService.fetchHistory(for: cardID)) ?? []
+        async let reacts    = (try? CardReplyService.fetchReactions(for: cardID)) ?? []
+        async let allReplies = (try? CardReplyService.fetchReplies(for: cardID)) ?? []
+        async let cardFlag  = CardReplyService.cardRepliesEnabled(for: cardID)
+        async let expired   = CardRecipientService.isExpiredOnServer(cardID)
+        async let opened    = CardReplyService.fetchFirstOpened(for: cardID)
+        async let webState  = CardWebPageService.fetchState(for: cardID)
+        recipients = await history
+        reactions  = await reacts
+        replies    = await allReplies
+        cardRepliesEnabled = await cardFlag
+        expiredOnServer = await expired
+        openedAt = await opened
+        let web = await webState
+        webPageEnabled = web.enabled
+        linkExpiresAt  = web.expiresAt
+        isLoading  = false
     }
 
     // MARK: - Preview
@@ -175,6 +283,13 @@ struct SentCardDetailSheet: View {
                                         .padding(.bottom, hasWhiteBorder ? 24 : 12)
                                     }
                                 }
+                                // Expand button, lower left, on both faces (only the front has the white border).
+                                .overlay(alignment: .bottomLeading) {
+                                    let inset = face == .front && hasWhiteBorder
+                                    CardExpandButton { showFullScreen = true }
+                                        .padding(.leading, inset ? 28 : 12)
+                                        .padding(.bottom, inset ? 24 : 12)
+                                }
                         } else {
                             Rectangle()
                                 .fill(Color(.secondarySystemBackground))
@@ -201,6 +316,7 @@ struct SentCardDetailSheet: View {
                 }
 
                 allowRepliesControl
+                shareOnWebControl
 
                 if !reactions.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -245,6 +361,113 @@ struct SentCardDetailSheet: View {
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+    }
+
+    // MARK: - Share on the web
+
+    // Same look as "Allow replies". Off = the card's web page shows "The sender has
+    // chosen not to share this card on the web" (and the QR on a mailed postcard
+    // leads there). Turning it off never changes when the link expires.
+    @ViewBuilder
+    private var shareOnWebControl: some View {
+        if snapshot.cardID != nil && !isLoading {
+            Button(action: { setWebPage(!webPageEnabled) }) {
+                HStack(spacing: 8) {
+                    Image(systemName: webPageEnabled ? "checkmark.square" : "square")
+                        .font(.system(size: 20))
+                    Text("Share on the web")
+                        .font(.system(size: 15, weight: .regular))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.primary)
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func setWebPage(_ enabled: Bool) {
+        guard let cardID = snapshot.cardID else { return }
+        Task {
+            let ok = await CardWebPageService.setEnabled(enabled, cardID: cardID)
+            if ok { webPageEnabled = enabled } else { webPageErrorShown = true }
+        }
+    }
+
+    // View Digital Postcard: an expired link asks first (reviving shows the card to
+    // anyone with the link again); otherwise it just opens.
+    private func viewDigitalPostcard() {
+        if let expires = linkExpiresAt, expires < Date() {
+            reviveFailed = false
+            showReviveConfirm = true
+        } else {
+            showWebCard = true
+        }
+    }
+
+    private func reviveAndView() {
+        guard let cardID = snapshot.cardID, !isReviving else { return }
+        isReviving = true
+        reviveFailed = false
+        Task {
+            let ok = await CardWebPageService.reviveLink(cardID: cardID)
+            if ok {
+                linkExpiresAt = await CardWebPageService.fetchState(for: cardID).expiresAt
+                showReviveConfirm = false
+                showWebCard = true
+            } else {
+                reviveFailed = true
+            }
+            isReviving = false
+        }
+    }
+
+    // Custom dialog, same look as the Send Again one.
+    @ViewBuilder private var reviveDialog: some View {
+        if showReviveConfirm {
+            ZStack {
+                Color.black.opacity(0.35).ignoresSafeArea()
+                VStack(spacing: 12) {
+                    Text("Web Page Expired")
+                        .font(.headline)
+                        .foregroundColor(.primary)
+                        .multilineTextAlignment(.center)
+                    Text("This card's web page has expired. Make it live again?")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.primary)
+                        .multilineTextAlignment(.center)
+                    Button(action: reviveAndView) {
+                        Group {
+                            if isReviving {
+                                ProgressView().tint(.white)
+                            } else {
+                                Text("OK").font(.system(size: 17, weight: .semibold))
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.brandBlue)
+                        .foregroundColor(.white)
+                        .cornerRadius(999)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isReviving)
+                    .padding(.top, 4)
+                    sendAgainOption("Cancel") { showReviveConfirm = false }
+                        .disabled(isReviving)
+                    if reviveFailed {
+                        Text("Couldn't make it live. Check your connection and try again.")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.primary)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .padding(24)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .padding(.horizontal, 48)
+            }
+            .transition(.opacity)
         }
     }
 
@@ -333,14 +556,11 @@ struct SentCardDetailSheet: View {
                                 .font(.system(size: 17, weight: .regular))
                                 .foregroundColor(.brandBlue)
                                 .frame(width: 15)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(record.displayName)
-                                    .font(.system(size: 15, weight: .regular))
-                                    .foregroundColor(.primary)
-                                Text("\(record.modeLabel) · \(record.created_at.formatted(.dateTime.month(.abbreviated).day().year()))")
-                                    .font(.system(size: 13, weight: .regular))
-                                    .foregroundColor(.gray)
-                            }
+                            let date = record.created_at.formatted(.dateTime.month(.abbreviated).day().year())
+                            // Digital sends don't record recipients, so only mailed rows show a name.
+                            Text(record.send_method == "postcard" ? "\(record.modeLabel) · \(record.displayName) · \(date)" : "\(record.modeLabel) · \(date)")
+                                .font(.system(size: 15, weight: .regular))
+                                .foregroundColor(.black)
                             Spacer()
                         }
                         .padding(.vertical, 8)
@@ -396,10 +616,7 @@ struct SentCardDetailSheet: View {
 
     private var actionBar: some View {
         VStack(spacing: 8) {
-            Button(action: {
-                dismiss()
-                onSendAgain(snapshot)
-            }) {
+            Button(action: { showSendAgainChoice = true }) {
                 Label("Send Again", systemImage: "paperplane.fill")
                     .font(.system(size: 17, weight: .semibold))
                     .frame(maxWidth: .infinity)
@@ -422,10 +639,35 @@ struct SentCardDetailSheet: View {
                     .background(Color(.secondarySystemBackground))
                     .cornerRadius(999)
             }
+
+            // The page the recipient sees. mode=app tells the server this is the
+            // sender looking: not counted as an open, doesn't extend the link.
+            // Always shown with the other two so nothing jumps while history loads;
+            // dimmed and off only while the sender has the web page turned off.
+            // An expired link asks to be made live again first (viewDigitalPostcard).
+            if webCardURL != nil {
+                Button(action: viewDigitalPostcard) {
+                    Label("View Digital Postcard", systemImage: "globe")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(999)
+                }
+                .disabled(!webPageEnabled)
+                .opacity(webPageEnabled ? 1 : 0.4)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background(Color(uiColor: .systemBackground))
+        // Closing it (finished or cancelled) lands back here; reload so a new send shows.
+        .fullScreenCover(item: $quickSend, onDismiss: { Task { await loadDetails() } }) { q in
+            CreateFlowView(resuming: q.draft, step: 4, draftID: snapshot.id,
+                           originalStatus: .sent, autoStart: q.method)
+                .environmentObject(draftManager)
+        }
     }
 
     // Shares the front only (the back holds the sender's private message). The

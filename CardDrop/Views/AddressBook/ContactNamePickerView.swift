@@ -15,6 +15,13 @@ struct PickedContactInfo {
     let country: String
     let email: String
     let phone: String
+
+    /// Mailing is US-only for now (zz_config.mail_allowed_countries): a blank
+    /// country counts as US, matching the server.
+    var isUSAddress: Bool {
+        let c = country.trimmingCharacters(in: .whitespaces)
+        return c.isEmpty || c.uppercased() == "US"
+    }
 }
 
 /// Wraps CNContactPickerViewController for the Names step's "To" field. Resolves

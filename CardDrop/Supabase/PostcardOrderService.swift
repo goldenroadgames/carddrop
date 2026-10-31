@@ -3,10 +3,13 @@ import Supabase
 
 enum PostcardOrderServiceError: LocalizedError {
     case other(String)
+    // The server refused the order itself (flagged content, suspension):
+    // trying again won't change that, so the caller words it differently.
+    case refused(String)
 
     var errorDescription: String? {
         switch self {
-        case .other(let message): return message
+        case .other(let message), .refused(let message): return message
         }
     }
 }
@@ -115,6 +118,7 @@ enum PostcardOrderService {
         let recipientAddressID: String
         let size: String
         let promoCode: String?
+        let deviceUUID: String
     }
 
     /// Creates the physical_orders row (pending_payment) and a matching
@@ -133,7 +137,8 @@ enum PostcardOrderService {
             senderAddressID: senderAddressID.uuidString,
             recipientAddressID: recipientAddressID.uuidString,
             size: size.rawValue,
-            promoCode: promoCode
+            promoCode: promoCode,
+            deviceUUID: UserService.deviceUUID.uuidString
         )
         do {
             let response: PostcardPaymentIntent = try await supabase.functions
@@ -203,7 +208,10 @@ enum PostcardOrderService {
                 let base = "This card can't be sent because it may not meet our content standards."
                 let parts = [base] + ModerationService.sendDetails(body.flagged ?? [])
                     + (ModerationService.warningMessage(body.warning).map { [$0] } ?? [])
-                return .other(parts.joined(separator: "\n\n"))
+                return .refused(parts.joined(separator: "\n\n"))
+            }
+            if body.error == "suspended" {
+                return .refused("Your account has been suspended. Contact support at support@carddropapp.com.")
             }
             return .other(body.detail ?? body.error ?? fnError.localizedDescription)
         }

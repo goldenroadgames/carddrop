@@ -1522,23 +1522,7 @@ struct TextOverlayStepView: View {
     }
 
     private func imageAreaSize(in frameSize: CGSize) -> CGSize {
-        let fractions: (x: Double, y: Double)
-        switch draft.border {
-        case .fullBleed:   return frameSize
-        case .whiteBorder:
-            switch draft.orientation {
-            case .landscape: fractions = (0.25/6.0, 0.25/4.0)
-            case .portrait:  fractions = (0.25/4.0, 0.25/6.0)
-            }
-        case .customText, .decorative:
-            switch draft.orientation {
-            case .landscape: fractions = (3.0/8.0/6.0, 3.0/8.0/4.0)
-            case .portrait:  fractions = (3.0/8.0/4.0, 3.0/8.0/6.0)
-            }
-        }
-        let insetX = frameSize.width  * fractions.x
-        let insetY = frameSize.height * fractions.y
-        return CGSize(width: frameSize.width - 2 * insetX, height: frameSize.height - 2 * insetY)
+        draft.imageAreaSize(in: frameSize)
     }
 
     private func postcardFrameSize(availableSize: CGSize) -> CGSize {

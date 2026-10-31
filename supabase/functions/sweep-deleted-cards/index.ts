@@ -1,5 +1,5 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { purgeCard } from "../_shared/purgeCard.ts";
+import { purgeCard, removeFolder } from "../_shared/purgeCard.ts";
 import { deleteCard } from "../_shared/deleteCard.ts";
 import { deleteAccountData } from "../_shared/deleteAccount.ts";
 import { secureCardFiles } from "../_shared/cardFiles.ts";
@@ -46,7 +46,7 @@ Deno.serve(async (req) => {
     }
 
     // ---------------- retention (retention_days, default 365) ----------------
-    // Complaint text, order name/address snapshots, the digital send log,
+    // Complaint text, order name/address snapshots, the contact details in the send history,
     // moderation block records and reported cards are kept retention_days
     // (zz_config). Financial columns on orders are kept (7 years).
     const { data: retentionRow } = await supabase
@@ -56,7 +56,7 @@ Deno.serve(async (req) => {
       .maybeSingle();
     const retentionDays = parseInt(retentionRow?.value ?? "", 10);
     const cutoff = new Date(Date.now() - (retentionDays > 0 ? retentionDays : 365) * 86400000).toISOString();
-    // Cards on legal hold keep their complaint text, send log and order
+    // Cards on legal hold keep their complaint text, send-history contact details and order
     // snapshots too.
     const { data: heldRows } = await supabase.from("cards").select("id").eq("legal_hold", true);
     const heldList = `(${(heldRows ?? []).map((c: { id: string }) => c.id).join(",")})`;
@@ -68,6 +68,16 @@ Deno.serve(async (req) => {
     statsCut.setUTCDate(1);
     statsCut.setUTCMonth(statsCut.getUTCMonth() - (statsMonths - 1));
     const statsCutoffMonth = statsCut.toISOString().slice(0, 7); // months before this are deleted
+    const { data: eventsRow } = await supabase.from("zz_config").select("value").eq("key", "send_events_months").maybeSingle();
+    const eventsMonths = Math.max(1, parseInt(eventsRow?.value ?? "", 10) || 3); // the cap needs 24h, so never below 1
+    const eventsCut = new Date();
+    eventsCut.setUTCDate(1);
+    eventsCut.setUTCHours(0, 0, 0, 0);
+    eventsCut.setUTCMonth(eventsCut.getUTCMonth() - eventsMonths);
+    const eventsCutoff = eventsCut.toISOString();
+    const { data: attemptRow } = await supabase.from("zz_config").select("value").eq("key", "attempt_log_days").maybeSingle();
+    const attemptDays = Math.max(1, parseInt(attemptRow?.value ?? "", 10) || 2); // the limits need 1 hour, so never below 1 day
+    const attemptCutoff = new Date(Date.now() - attemptDays * 86400000).toISOString();
     const retention: Record<string, string | null> = {};
     const steps: [string, PromiseLike<{ error: { message: string } | null }>][] = [
       ["complaint_text", notHeld(supabase.from("card_complaints")
@@ -80,20 +90,27 @@ Deno.serve(async (req) => {
         sender_city: null, sender_state: null, sender_zip: null, sender_country: null,
         scrubbed_at: new Date().toISOString(),
       }).lt("created_at", cutoff).is("scrubbed_at", null))],
-      ["send_log", notHeld(supabase.from("card_recipients").delete().lt("created_at", cutoff))],
+      // card_recipients (each card's send history) is never deleted here: it is kept
+      // until the user deletes the card or the account, so the Send History keeps the
+      // recipient's name, the method and the date. Only the contact details go: the
+      // mailing address (and the sender's old address columns), email and phone.
+      ["recipient_contact", notHeld(supabase.from("card_recipients").update({
+        street: null, city: null, state: null, zip: null, country: null,
+        email: null, phone: null,
+        sender_street: null, sender_city: null, sender_state: null, sender_zip: null, sender_country: null,
+      }).lt("created_at", cutoff)
+        .or("street.not.is.null,city.not.is.null,state.not.is.null,zip.not.is.null,country.not.is.null,email.not.is.null,phone.not.is.null,sender_street.not.is.null,sender_city.not.is.null,sender_state.not.is.null,sender_zip.not.is.null,sender_country.not.is.null"))],
       // Records of content blocked by moderation (no content, just who/kind/category/time).
       ["content_blocks", supabase.from("content_blocks").delete().lt("created_at", cutoff)],
-      // Send-rate cap log: the cap only looks back 24 hours, so keep 2 days.
-      ["send_events", supabase.from("send_events").delete()
-        .lt("created_at", new Date(Date.now() - 2 * 86400000).toISOString())],
+      // Send log (also the send-rate cap's counts): the current month plus
+      // send_events_months full past months; everything before that is deleted.
+      ["send_events", supabase.from("send_events").delete().lt("created_at", eventsCutoff)],
       // Monthly per-user send stats: keep user_send_stats_months (default 13) months.
       ["user_send_stats", supabase.from("user_send_stats").delete().lt("month_key", statsCutoffMonth)],
       // Report-form rate limit log (hashed IPs): the limit only looks back an hour.
-      ["report_attempts", supabase.from("report_attempts").delete()
-        .lt("created_at", new Date(Date.now() - 2 * 86400000).toISOString())],
+      ["report_attempts", supabase.from("report_attempts").delete().lt("created_at", attemptCutoff)],
       // Web-reply rate limit log (hashed IPs): same, one hour look-back.
-      ["reply_attempts", supabase.from("reply_attempts").delete()
-        .lt("created_at", new Date(Date.now() - 2 * 86400000).toISOString())],
+      ["reply_attempts", supabase.from("reply_attempts").delete().lt("created_at", attemptCutoff)],
     ];
     for (const [name, op] of steps) {
       const { error: opError } = await op;
@@ -165,7 +182,27 @@ Deno.serve(async (req) => {
       marketingRemoved = { error: String(err) };
     }
 
-    return json({ staging, purged, failed, reportedDeleted, retention, finalSuspensions, staleAppeals, dormantSuspensions, deleteRequests, history, secured, newCategories, marketingRemoved });
+    // LOB print files: removed print_file_days after the card's newest order.
+    // Never stops the sweep.
+    let printFiles: { cards: number; failed: number } | { error: string };
+    try {
+      printFiles = await sweepPrintFiles(supabase);
+    } catch (err) {
+      console.error("print file removal failed:", err);
+      printFiles = { error: String(err) };
+    }
+
+    // Print-size marketing originals: removed marketing_original_days after the card
+    // was sent. Never stops the sweep.
+    let marketingOriginals: { cards: number; failed: number } | { error: string };
+    try {
+      marketingOriginals = await sweepMarketingOriginals(supabase);
+    } catch (err) {
+      console.error("marketing originals removal failed:", err);
+      marketingOriginals = { error: String(err) };
+    }
+
+    return json({ staging, purged, failed, reportedDeleted, retention, finalSuspensions, staleAppeals, dormantSuspensions, deleteRequests, history, secured, newCategories, marketingRemoved, printFiles, marketingOriginals });
   } catch (err) {
     console.error("sweep-deleted-cards error:", err);
     return json({ error: "Internal server error" }, 500);
@@ -516,6 +553,134 @@ async function sweepModerationCategories(supabase: any): Promise<string[]> {
     if (error) throw new Error(error.message);
   }
   return added;
+}
+
+// The LOB print files ({cardId}_front_forLOB_<size>.jpg / _back_forLOB_<size>.jpg) are
+// only needed while LOB fetches them. They go print_file_days (zz_config, default 30,
+// never below 1) after the card's NEWEST order: a re-mail of the same card and size
+// overwrites the same two files, so an older order's date can't decide. Reported and
+// legal-hold cards keep their own retention rules, and the rest of the card's files
+// still follow the normal link expiry. physical_orders.print_files_purged_at marks the
+// orders already done.
+async function sweepPrintFiles(supabase: any): Promise<{ cards: number; failed: number }> {
+  const { data: cfg } = await supabase
+    .from("zz_config")
+    .select("value")
+    .eq("key", "print_file_days")
+    .maybeSingle();
+  const parsed = parseInt(cfg?.value ?? "", 10);
+  const days = parsed > 0 ? parsed : 30;
+  const cutoff = new Date(Date.now() - days * 86400000).toISOString();
+
+  // Orders old enough and not yet done (an order of a deleted account has no
+  // sender_id: its files went with the account).
+  const { data: old, error } = await supabase
+    .from("physical_orders")
+    .select("card_id, sender_id")
+    .is("print_files_purged_at", null)
+    .not("sender_id", "is", null)
+    .lt("created_at", cutoff)
+    .order("created_at", { ascending: true })
+    .limit(1000);
+  if (error) throw new Error(error.message);
+
+  const senderByCard = new Map<string, string>();
+  for (const o of old ?? []) if (!senderByCard.has(o.card_id)) senderByCard.set(o.card_id, o.sender_id);
+  const candidates = Array.from(senderByCard.keys());
+
+  let cards = 0;
+  let failed = 0;
+  for (let start = 0; start < candidates.length && cards + failed < 100; start += 50) {
+    const ids = candidates.slice(start, start + 50);
+    // A newer order on the same card still needs these files.
+    const { data: recent } = await supabase
+      .from("physical_orders")
+      .select("card_id")
+      .in("card_id", ids)
+      .gte("created_at", cutoff);
+    const hasRecent = new Set((recent ?? []).map((r: { card_id: string }) => r.card_id));
+    const { data: flags } = await supabase
+      .from("cards")
+      .select("id, reported_at, legal_hold")
+      .in("id", ids);
+    const skip = new Set(
+      (flags ?? []).filter((c: { reported_at: string | null; legal_hold: boolean }) => c.reported_at || c.legal_hold)
+        .map((c: { id: string }) => c.id),
+    );
+
+    for (const id of ids) {
+      if (hasRecent.has(id) || skip.has(id)) continue;
+      const sender = String(senderByCard.get(id)).toLowerCase();
+      let ok = true;
+      for (const prefix of [`${id}_front_forLOB`, `${id}_back_forLOB`]) {
+        const err = await removeFolder(supabase, "card-images", sender, prefix);
+        if (err) {
+          console.error("print file removal error:", id, err);
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) { failed++; continue; }
+      const { error: markError } = await supabase
+        .from("physical_orders")
+        .update({ print_files_purged_at: new Date().toISOString() })
+        .eq("card_id", id)
+        .is("print_files_purged_at", null);
+      if (markError) {
+        console.error("print file mark error:", id, markError.message);
+        failed++;
+        continue;
+      }
+      cards++;
+    }
+  }
+  return { cards, failed };
+}
+
+// The print-size originals kept for possible marketing use ({cardId}_full.jpg and
+// {cardId}_before_full.jpg, private card-private bucket) go marketing_original_days
+// (zz_config, default 90) after the card was sent. Cards already picked for marketing
+// have their own copies in marketing-cards, which this never touches. Reported and
+// legal-hold cards are skipped by cards_needing_original_purge (their files are
+// evidence). card_original_purges marks the cards done; a card sent again later counts
+// as new. Up to 100 cards a run.
+async function sweepMarketingOriginals(supabase: any): Promise<{ cards: number; failed: number }> {
+  const { data: cfg } = await supabase
+    .from("zz_config")
+    .select("value")
+    .eq("key", "marketing_original_days")
+    .maybeSingle();
+  const parsed = parseInt(cfg?.value ?? "", 10);
+  const days = parsed > 0 ? parsed : 90;
+  const cutoff = new Date(Date.now() - days * 86400000).toISOString();
+
+  const { data: due, error } = await supabase.rpc("cards_needing_original_purge", { p_cutoff: cutoff, p_limit: 100 });
+  if (error) throw new Error(error.message);
+
+  let cards = 0;
+  let failed = 0;
+  for (const card of due ?? []) {
+    const folder = String(card.sender_id).toLowerCase();
+    const id = String(card.id).toLowerCase();
+    const { error: rmError } = await supabase.storage
+      .from("card-private")
+      .remove([`${folder}/${id}_full.jpg`, `${folder}/${id}_before_full.jpg`]);
+    if (rmError) {
+      console.error("marketing original removal error:", id, rmError.message);
+      failed++;
+      continue;
+    }
+    const { error: markError } = await supabase
+      .from("card_original_purges")
+      .upsert({ card_id: card.id, purged_at: new Date().toISOString() });
+    if (markError) {
+      console.error("marketing original mark error:", id, markError.message);
+      failed++;
+      continue;
+    }
+    cards++;
+  }
+  return { cards, failed };
 }
 
 function json(body: unknown, status = 200): Response {

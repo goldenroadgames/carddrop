@@ -373,6 +373,45 @@ class PostcardDraft: ObservableObject {
         subjectCutoutComposedImage = renderedCutout(at: frameSize)
     }
 
+    /// The photo area inside `frameSize` once the border's inset is taken off.
+    func imageAreaSize(in frameSize: CGSize) -> CGSize {
+        let fractions: (x: Double, y: Double)
+        switch border {
+        case .fullBleed:   return frameSize
+        case .whiteBorder:
+            switch orientation {
+            case .landscape: fractions = (0.25/6.0, 0.25/4.0)
+            case .portrait:  fractions = (0.25/4.0, 0.25/6.0)
+            }
+        case .customText, .decorative:
+            switch orientation {
+            case .landscape: fractions = (3.0/8.0/6.0, 3.0/8.0/4.0)
+            case .portrait:  fractions = (3.0/8.0/4.0, 3.0/8.0/6.0)
+            }
+        }
+        let insetX = frameSize.width  * fractions.x
+        let insetY = frameSize.height * fractions.y
+        return CGSize(width: frameSize.width - 2 * insetX, height: frameSize.height - 2 * insetY)
+    }
+
+    /// composedImage and subjectCutoutComposedImage are baked, never saved: a
+    /// draft loaded from disk has the saved scale/offset/cutout but neither
+    /// bake, so anything that renders it without passing through Style It
+    /// (Send Again, a mail export) would print the raw photo with no cutout.
+    /// Re-bakes whichever is missing at the same canonical size Style It uses.
+    @MainActor
+    func ensureBakedImages() {
+        guard image != nil else { return }
+        let reference: CGSize = orientation == .landscape
+            ? CGSize(width: CardRenderer.frontLongSideBleed, height: CardRenderer.frontShortSideBleed)
+            : CGSize(width: CardRenderer.frontShortSideBleed, height: CardRenderer.frontLongSideBleed)
+        let area = imageAreaSize(in: reference)
+        if composedImage == nil { renderComposedImage(frameSize: area) }
+        if subjectCutoutImage != nil && subjectCutoutComposedImage == nil {
+            renderSubjectCutoutComposedImage(frameSize: area)
+        }
+    }
+
     private func renderedCutout(at size: CGSize) -> UIImage? {
         guard let cutout = subjectCutoutImage, let image, size.width > 0, size.height > 0 else { return nil }
 

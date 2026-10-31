@@ -134,6 +134,9 @@ struct PostcardAddressStepView: View {
                                 Text("\(allowance.remaining) of \(allowance.limit) free postcards left this month")
                             }
                         }
+                    } footer: {
+                        Text("The back of your postcard has a QR code that opens a web page showing your card. Anyone with the link can view it, and the recipient can reply from it.")
+                            .font(.subheadline)
                     }
                     .listSectionSpacing(.custom(40))
                 }

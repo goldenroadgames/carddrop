@@ -45,6 +45,14 @@ struct MailingAddressFormView: View {
         case notAttempted, verifying, verified, failed(String)
     }
 
+    // Mailing is US-only for now, so the country is shown, not edited. An older
+    // saved address with another country shows its stored value (and will be
+    // refused by the server).
+    private var countryDisplay: String {
+        let c = country.trimmingCharacters(in: .whitespaces)
+        return c.isEmpty || c.uppercased() == "US" ? "United States" : c
+    }
+
     private var canSave: Bool {
         !street.trimmingCharacters(in: .whitespaces).isEmpty &&
         !city.trimmingCharacters(in: .whitespaces).isEmpty &&
@@ -70,7 +78,7 @@ struct MailingAddressFormView: View {
                         TextField("ZIP", text: $zip)
                             .keyboardType(.numbersAndPunctuation)
                     }
-                    TextField("Country", text: $country).autocapitalization(.words)
+                    LabeledContent("Country", value: countryDisplay)
                 }
                 Section("Contact (optional)") {
                     TextField("Email", text: $email)

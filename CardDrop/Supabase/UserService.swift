@@ -131,7 +131,7 @@ enum UserService {
 
             try await supabase
                 .from("user_devices")
-                .upsert(deviceRow, onConflict: "device_uuid")
+                .upsert(deviceRow, onConflict: "device_uuid", ignoreDuplicates: true)
                 .execute()
 
             return true

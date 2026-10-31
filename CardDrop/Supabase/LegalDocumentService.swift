@@ -32,6 +32,10 @@ enum LegalDocumentService {
         "final_suspension_delete_days": 30,
         "retention_days": 365,
         "history_retention_days": 730,
+        "send_rate_hourly": 10,
+        "send_rate_daily": 50,
+        "print_file_days": 30,
+        "marketing_original_days": 90,
     ]
 
     private static func fillPlaceholders(in text: String) async -> String {

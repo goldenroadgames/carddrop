@@ -2,19 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>UIUserInterfaceStyle</key>
-	<string>Light</string>
-	<key>UIAppFonts</key>
-	<array>
-		<string>Caveat-SemiBold.ttf</string>
-		<string>Inter-ExtraBold.ttf</string>
-	</array>
-	<key>NSContactsUsageDescription</key>
-	<string>CardDrop uses your contacts to help you address cards to recipients.</string>
-	<key>NSCameraUsageDescription</key>
-	<string>CardDrop uses your camera to let you take a photo for your card.</string>
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>CardDrop saves photos you choose to your camera roll.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -27,6 +14,11 @@
 				<string>carddrop</string>
 			</array>
 		</dict>
+	</array>
+	<key>UIAppFonts</key>
+	<array>
+		<string>Caveat-SemiBold.ttf</string>
+		<string>Inter-ExtraBold.ttf</string>
 	</array>
 </dict>
 </plist>

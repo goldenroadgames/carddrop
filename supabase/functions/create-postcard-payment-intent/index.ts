@@ -3,6 +3,7 @@ import { isBanned } from "../_shared/bans.ts";
 import { addressHash } from "../_shared/addressKey.ts";
 import { moderateContent } from "../_shared/moderation.ts";
 import { termsAccepted } from "../_shared/terms.ts";
+import { firstUnsupportedCountry, NOT_SUPPORTED_DETAIL } from "../_shared/mailCountry.ts";
 
 // Creates a physical_orders row (status: pending_payment) for a card being
 // mailed via LOB, then creates a matching Stripe PaymentIntent for the
@@ -49,8 +50,18 @@ Deno.serve(async (req) => {
       return json({ error: "terms_required" }, 403);
     }
 
-    const { cardID, senderAddressID, recipientAddressID, size, promoCode } = await req.json();
+    const { cardID, senderAddressID, recipientAddressID, size, promoCode, deviceUUID: rawDeviceUUID } = await req.json();
     if (!cardID) return json({ error: "cardID required" }, 400);
+    // Sent by newer app builds; older builds omit it. Used to ban by device,
+    // record the device on a card that was only ever mailed (so complaints can
+    // reach the device) and link the device to this account.
+    const deviceUUID: string | null =
+      typeof rawDeviceUUID === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawDeviceUUID)
+        ? rawDeviceUUID.toLowerCase()
+        : null;
+    if (deviceUUID && await isBanned(supabase, user, true, deviceUUID)) {
+      return json({ error: "suspended" }, 403);
+    }
     if (!senderAddressID) return json({ error: "senderAddressID required" }, 400);
     if (!recipientAddressID) return json({ error: "recipientAddressID required" }, 400);
     if (size !== "4x6" && size !== "6x9") return json({ error: "invalid size" }, 400);
@@ -75,6 +86,12 @@ Deno.serve(async (req) => {
       .maybeSingle();
     if (recipientError || !recipient) return json({ error: "recipient_address_not_found" }, 404);
     if (recipient.user_id !== user.id) return json({ error: "unauthorized" }, 403);
+
+    // Mail countries (zz_config.mail_allowed_countries): refused here, before
+    // moderation, the do-not-mail lookup, any order row or any Stripe call.
+    if (await firstUnsupportedCountry(supabase, [recipient.country, sender.country]) !== null) {
+      return json({ error: "country_not_supported", detail: NOT_SUPPORTED_DETAIL }, 400);
+    }
 
     // Content-safety check on the names and addresses that will be printed,
     // before anything is charged. Fails closed. `detail` is shown to the user.
@@ -260,16 +277,41 @@ Deno.serve(async (req) => {
     // schema has drifted from the migration files. Only setting columns
     // confirmed to exist live.
     // ----------------------------------------------------------------
+    if (deviceUUID) {
+      // Links the device to this account (same as send-card); counters untouched.
+      await supabase.from("user_devices").upsert(
+        { device_uuid: deviceUUID, user_id: user.id },
+        { onConflict: "device_uuid" },
+      );
+    }
     const { error: cardUpsertError } = await supabase
       .from("cards")
       .upsert(
-        { id: cardID, sender_id: user.id, teaser_image_url: "" },
+        { id: cardID, sender_id: user.id, teaser_image_url: "", ...(deviceUUID ? { device_uuid: deviceUUID } : {}) },
         { onConflict: "id", ignoreDuplicates: true }
       );
     if (cardUpsertError) {
       console.error("card upsert error:", cardUpsertError.code, cardUpsertError.message);
       return json({ error: "card_setup_failed", detail: cardUpsertError.message }, 500);
     }
+
+    // The postcard's QR opens the card's web page, so give the page the same
+    // lifetime a digital send does: now + card_link_days (zz_config, default 90).
+    // A card with no date gets one; a card whose date is sooner than that is
+    // pushed out (same rule as resend-card); a later date is left alone.
+    const { data: linkDaysRow } = await supabase
+      .from("zz_config")
+      .select("value")
+      .eq("key", "card_link_days")
+      .maybeSingle();
+    const linkDays = parseInt(linkDaysRow?.value ?? "", 10);
+    const linkExpiresAt = new Date(Date.now() + (linkDays > 0 ? linkDays : 90) * 24 * 60 * 60 * 1000).toISOString();
+    const { error: linkExpiryError } = await supabase
+      .from("cards")
+      .update({ expires_at: linkExpiresAt })
+      .eq("id", cardID)
+      .or(`expires_at.is.null,expires_at.lt.${linkExpiresAt}`);
+    if (linkExpiryError) console.error("card link expiry update error:", linkExpiryError.message);
 
     const { data: order, error: insertError } = await supabase
       .from("physical_orders")

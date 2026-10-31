@@ -2,6 +2,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import { imageRole, moderateAndPromote } from "../_shared/cardImages.ts";
 import { recordContentBlock } from "../_shared/contentBlocks.ts";
 import { bumpSendStat } from "../_shared/sendStats.ts";
+import { countryCode, firstUnsupportedCountry, NOT_SUPPORTED_DETAIL } from "../_shared/mailCountry.ts";
 
 // Submits an authorized (not yet charged — see migration 030) physical_orders
 // row to LOB's Postcards API. Can't render anything itself — the
@@ -72,6 +73,18 @@ Deno.serve(async (req) => {
     // The card hasn't been charged yet; LOB success below captures it.
     if (order.status !== "authorized") {
       return json({ error: "order_not_paid", status: order.status }, 400);
+    }
+
+    // Mail countries (zz_config.mail_allowed_countries). The order was already
+    // checked when created; this is the last stop before moderation and LOB, so
+    // nothing outside the allowed countries is ever submitted.
+    if (await firstUnsupportedCountry(supabase, [order.recipient_country, order.sender_country]) !== null) {
+      const cancelError = await releaseHold(supabase, order, "Country not supported");
+      return json({
+        error: "country_not_supported",
+        detail: NOT_SUPPORTED_DETAIL,
+        holdReleaseFailed: cancelError !== null,
+      }, 400);
     }
 
     // A reported card, or one on legal hold, keeps its pictures private and is
@@ -161,7 +174,7 @@ Deno.serve(async (req) => {
           address_city: order.recipient_city,
           address_state: order.recipient_state,
           address_zip: order.recipient_zip,
-          address_country: normalizeCountry(order.recipient_country),
+          address_country: countryCode(order.recipient_country),
         },
         from: {
           name: [order.sender_first_name, order.sender_last_name].filter(Boolean).join(" "),
@@ -169,7 +182,7 @@ Deno.serve(async (req) => {
           address_city: order.sender_city,
           address_state: order.sender_state,
           address_zip: order.sender_zip,
-          address_country: normalizeCountry(order.sender_country),
+          address_country: countryCode(order.sender_country),
         },
         front: frontImageURL,
         back: backImageURL,
@@ -252,25 +265,6 @@ Deno.serve(async (req) => {
     return json({ error: "Internal server error" }, 500);
   }
 });
-
-// LOB requires a real ISO-3166 alpha-2 code. Stored addresses aren't
-// guaranteed to already be one — the manual entry field is free text, and
-// until recently the Contacts autofill path stored a localized country
-// *name* (e.g. "United States") rather than its code. Normalizes the common
-// cases rather than trusting what's stored; defaults to "US" since that's
-// the only country this app supports mailing to/from today.
-function normalizeCountry(value: string | null): string {
-  const trimmed = (value ?? "").trim();
-  if (/^[A-Za-z]{2}$/.test(trimmed)) return trimmed.toUpperCase();
-  const knownNames: Record<string, string> = {
-    "united states": "US",
-    "united states of america": "US",
-    "usa": "US",
-    "u.s.a.": "US",
-    "u.s.": "US",
-  };
-  return knownNames[trimmed.toLowerCase()] ?? "US";
-}
 
 // Releases the Stripe authorization hold (or the promo redemption for a free
 // order) and marks the order failed. Returns an error message if the hold

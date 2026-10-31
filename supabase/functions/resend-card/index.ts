@@ -1,4 +1,5 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { bumpSendStat } from "../_shared/sendStats.ts";
 
 // Called by the app when a SENT card is reopened to send again. Decides
 // whether the card can be shared as is, without any upload:
@@ -13,7 +14,9 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 //                  lapsed: the files were moderated when first sent and a
 //                  card's content never changes under the same id). The app
 //                  shares the existing link.
-// Not counted against the send rate caps: nothing new is uploaded or checked.
+// A "live" resend counts against the same hourly/daily send-rate caps as send-card
+// (account only, counted from send_events; a blocked resend returns 429
+// rate_limited with the window) and in user_send_stats.digital_sends.
 // Body: { cardID }.
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEFAULT_LINK_DAYS = 90;
@@ -38,7 +41,7 @@ Deno.serve(async (req) => {
 
     const { data: card } = await supabase
       .from("cards")
-      .select("sender_id, deleted_at, reported_at, legal_hold, expires_at")
+      .select("sender_id, deleted_at, reported_at, legal_hold, expires_at, web_page_enabled")
       .eq("id", cardID)
       .maybeSingle();
 
@@ -58,6 +61,33 @@ Deno.serve(async (req) => {
     if (!names.has(`${cardID}.jpg`) || !names.has(`${cardID}_back.jpg`)) {
       return json({ status: "needs_upload" });
     }
+
+    // Send-rate cap, same settings and window as send-card (account only).
+    const { data: rateRows } = await supabase
+      .from("zz_config")
+      .select("key, value")
+      .in("key", ["send_rate_hourly", "send_rate_daily"]);
+    const rate: Record<string, number> = {};
+    for (const row of rateRows ?? []) rate[row.key] = parseInt(row.value, 10);
+    const hourlyCap = rate["send_rate_hourly"] ?? 10;
+    const dailyCap  = rate["send_rate_daily"]  ?? 50;
+    const countSince = async (ms: number) => {
+      const { count } = await supabase
+        .from("send_events")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", user.id)
+        .gte("created_at", new Date(Date.now() - ms).toISOString());
+      return count ?? 0;
+    };
+    if (hourlyCap >= 0 && await countSince(60 * 60 * 1000) >= hourlyCap) {
+      await bumpSendStat(supabase, user.id, "rate_cap_hits");
+      return json({ error: "rate_limited", window: "hour" }, 429);
+    }
+    if (dailyCap >= 0 && await countSince(DAY_MS) >= dailyCap) {
+      await bumpSendStat(supabase, user.id, "rate_cap_hits");
+      return json({ error: "rate_limited", window: "day" }, 429);
+    }
+    await supabase.from("send_events").insert({ user_id: user.id, card_id: cardID });
 
     // Push the expiry out. A card with no expiry is left alone.
     let expiresAt: string | null = card.expires_at;
@@ -83,6 +113,19 @@ Deno.serve(async (req) => {
       }
     }
 
+    // A digital send always puts the web page back on (silently, no prompt).
+    if (card.web_page_enabled === false) {
+      const { error: showError } = await supabase
+        .from("cards")
+        .update({ web_page_enabled: true })
+        .eq("id", cardID);
+      if (showError) {
+        console.error("resend-card web_page_enabled update error:", showError.message);
+        return json({ error: "unavailable_try_again" }, 500);
+      }
+    }
+
+    await bumpSendStat(supabase, user.id, "digital_sends");
     return json({ status: "live", expiresAt });
   } catch (e) {
     console.error("resend-card error:", e);

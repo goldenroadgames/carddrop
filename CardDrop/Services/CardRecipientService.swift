@@ -1,9 +1,9 @@
 import Foundation
 import Supabase
 
-// One row per recipient a card was actually sent to — populated by
-// insertEmailRecipients/insertMessageRecipients in SendOptionsView
-// (Views/Create/PreviewSendStepView.swift).
+// One row per send of a card — populated by insertSendLog (digital: method, nickname
+// and time only) and insertPostcardRecipient (mailed: recipient name and address)
+// in SendOptionsView (Views/Create/PreviewSendStepView.swift).
 // `send_method` is nil for rows written before that column existed.
 struct CardRecipientRecord: Decodable, Identifiable {
     let id: UUID
@@ -24,7 +24,7 @@ struct CardRecipientRecord: Decodable, Identifiable {
         switch send_method {
         case "email": return "Email"
         case "text": return "Text Message"
-        case "postcard": return "Mailed Postcard"
+        case "postcard": return "Postcard"
         default: return "Digital"
         }
     }

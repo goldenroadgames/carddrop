@@ -437,11 +437,13 @@ struct MessageStepView: View {
                 contactPickedNickname = draft.recipientNickname
                 draft.recipientFirstName = info.firstName
                 draft.recipientLastName  = info.lastName
-                draft.recipientStreet    = info.street
-                draft.recipientCity      = info.city
-                draft.recipientState     = info.state
-                draft.recipientZip       = info.zip
-                draft.recipientCountry   = info.country
+                // Mailing is US-only: a non-US contact address isn't carried over
+                // (the name still works for a digital card).
+                draft.recipientStreet    = info.isUSAddress ? info.street : ""
+                draft.recipientCity      = info.isUSAddress ? info.city : ""
+                draft.recipientState     = info.isUSAddress ? info.state : ""
+                draft.recipientZip       = info.isUSAddress ? info.zip : ""
+                draft.recipientCountry   = info.isUSAddress ? info.country : ""
                 draft.recipientEmail     = info.email
                 draft.recipientPhone     = info.phone
             }
@@ -545,7 +547,7 @@ private struct LiveBackPreview: View {
                 ? draft.backMessageQRContent
                 : "https://carddropapp.com"
             qr1Image = Self.makeQRCode(from: qr1Content)
-            qr2Image = Self.makeQRCode(from: "https://carddropapp.com/card/\(draft.cardID.uuidString)")
+            qr2Image = Self.makeQRCode(from: "https://carddropapp.com/card/\(draft.cardID.uuidString)?mode=qr")
         }
     }
 

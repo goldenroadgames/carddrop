@@ -45,6 +45,7 @@ struct CardRenderer {
     static let backBleedMarginPoints: CGFloat = 56.25
 
     static func renderAndSave(draft: PostcardDraft, filteredImage: UIImage?, draftManager: DraftManager) -> (front: UIImage, back: UIImage, back6x9: UIImage)? {
+        draft.ensureBakedImages()
         let frontSize: CGSize = draft.orientation == .landscape
             ? CGSize(width: frontLongSideBleed, height: frontShortSideBleed)
             : CGSize(width: frontShortSideBleed, height: frontLongSideBleed)
@@ -79,7 +80,7 @@ struct CardRenderer {
             ? draft.backMessageQRContent
             : "https://carddropapp.com"
         let qr1Image = makeQRCode(from: qr1Content)
-        let qr2Image = makeQRCode(from: "https://carddropapp.com/card/\(draft.cardID.uuidString)")
+        let qr2Image = makeQRCode(from: "https://carddropapp.com/card/\(draft.cardID.uuidString)?mode=qr")
 
         let bRenderer = ImageRenderer(
             content: PostcardBackCanvas(draft: draft, size: backSize, qr1Image: qr1Image, qr2Image: qr2Image)
@@ -131,6 +132,7 @@ struct CardRenderer {
     /// The back canvases are already always-landscape regardless of draft
     /// orientation, so no rotation is needed there.
     static func renderLOBTestExport(draft: PostcardDraft, filteredImage: UIImage?, size: LOBPostcardSize) -> (front: UIImage, back: UIImage)? {
+        draft.ensureBakedImages()
         let (fLong, fShort): (CGFloat, CGFloat) = size == .fourBySix
             ? (frontLongSideBleed4x6, frontShortSideBleed4x6)
             : (frontLongSideBleed, frontShortSideBleed)
@@ -167,7 +169,7 @@ struct CardRenderer {
             ? draft.backMessageQRContent
             : "https://carddropapp.com"
         let qr1Image = makeQRCode(from: qr1Content)
-        let qr2Image = makeQRCode(from: "https://carddropapp.com/card/\(draft.cardID.uuidString)")
+        let qr2Image = makeQRCode(from: "https://carddropapp.com/card/\(draft.cardID.uuidString)?mode=qr")
 
         let bRenderer: ImageRenderer<AnyView> = size == .fourBySix
             ? ImageRenderer(content: AnyView(PostcardBackCanvas(draft: draft, size: backSize, qr1Image: qr1Image, qr2Image: qr2Image, forLOB: true)))

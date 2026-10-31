@@ -1,6 +1,15 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { purgeCard, TOMBSTONE_BLANKING } from "../_shared/purgeCard.ts";
 
+// SWITCHED OFF (31Oct26): card data is no longer purged when a link expires. The
+// card rows and everything attached (replies, reactions, send history, orders)
+// and the card's image files stay until the user deletes the card or the account.
+// An expired link only means the public web page says "This card has expired";
+// resend-card brings it back. The LOB print files are removed by their own step
+// in sweep-deleted-cards (print_file_days). Set PURGE_ENABLED to true to run the
+// old behaviour again; the cron job can keep calling this function meanwhile.
+//
+// What it did when on:
 // Scheduled hourly (Supabase Cron + pg_net, x-cron-secret header matching the
 // CRON_SECRET secret; deploy with --no-verify-jwt). Removes our stored copy of
 // every card whose link has expired: replies, reactions, views, recipient rows
@@ -20,12 +29,15 @@ const BATCH_LIMIT = 400;        // cards selected per run
 const CONCURRENCY = 10;         // cards purged at once
 const TIME_BUDGET_MS = 75_000;  // stop starting new cards after this
 const ORDER_GUARD_DAYS = 7;
+const PURGE_ENABLED = false;
 
 Deno.serve(async (req) => {
   try {
     const cronSecret = Deno.env.get("CRON_SECRET");
     const given = req.headers.get("x-cron-secret");
     if (!cronSecret || !given || given !== cronSecret) return json({ error: "unauthorized" }, 401);
+
+    if (!PURGE_ENABLED) return json({ disabled: true, selected: 0, purged: 0, failed: 0 });
 
     const supabase = createClient(
       Deno.env.get("SUPABASE_URL")!,

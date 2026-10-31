@@ -16,9 +16,22 @@ struct PostcardPaymentSheet: View {
     let sender: SavedMailingAddress
     let recipient: SavedMailingAddress
     let price: PostcardPriceOption
+    /// The baked card front (the same image the Send Options preview shows).
+    var frontImage: UIImage? = nil
     var onComplete: (_ success: Bool, _ orderID: String?) -> Void
 
     @Environment(\.dismiss) private var dismiss
+
+    // Card picture at the top of the sheet: its long side is 80% of the
+    // sheet width whether the card is landscape or portrait (but never
+    // taller than `cardMaxHeightFraction` of the sheet height, so a portrait
+    // card can't crowd the form on a small phone), tilted -2°, with
+    // `cardPadBelow` before the order form.
+    @State private var sheetSize = CGSize(width: 390, height: 780)
+    private let cardLongSideFraction: CGFloat = 0.8
+    private let cardMaxHeightFraction: CGFloat = 0.30
+    private let cardTiltDegrees: Double = -2
+    private let cardPadBelow: CGFloat = 24
 
     @State private var promoCodeText = ""
     @State private var appliedPromo: PromoCodeValidation?
@@ -60,6 +73,10 @@ struct PostcardPaymentSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 List {
+                    if let frontImage {
+                        cardPreviewRow(frontImage)
+                    }
+
                     Section("Order") {
                         summaryRow(label: price.size == .fourBySix ? "4x6 Postcard" : "6x9 Postcard", value: formatted(subtotalCents))
                         if allowanceApplies, let allowance {
@@ -152,7 +169,35 @@ struct PostcardPaymentSheet: View {
             }
         }
         .dynamicTypeSize(.medium ... .xxxLarge)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { sheetSize = $0 }
         .task { allowance = await PostcardOrderService.fetchAllowance() }
+    }
+
+    /// Long side = 80% of the sheet width (landscape: width, portrait:
+    /// height). The row reserves the tilted card's bounding box, because
+    /// rotationEffect doesn't change layout size.
+    @ViewBuilder
+    private func cardPreviewRow(_ image: UIImage) -> some View {
+        let longSide = sheetSize.width * cardLongSideFraction
+        let aspect = image.size.width / max(image.size.height, 1)
+        let fullH = aspect >= 1 ? longSide / aspect : longSide
+        let scale = min(1, sheetSize.height * cardMaxHeightFraction / fullH)
+        let cardW = (aspect >= 1 ? longSide : longSide * aspect) * scale
+        let cardH = fullH * scale
+        let radians = abs(cardTiltDegrees) * .pi / 180
+        let boxH = cardW * CGFloat(sin(radians)) + cardH * CGFloat(cos(radians))
+        Image(uiImage: image)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .frame(width: cardW, height: cardH)
+            .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 4)
+            .rotationEffect(.degrees(cardTiltDegrees))
+            .frame(maxWidth: .infinity)
+            .frame(height: boxH)
+            .padding(.bottom, cardPadBelow)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
     }
 
     @ViewBuilder

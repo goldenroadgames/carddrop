@@ -9,7 +9,8 @@ import { checkCardAcceptsReplies } from "../_shared/replyGate.ts";
 // (the page doesn't render it, so no view happens). A card with no expiry is left
 // alone. To avoid a database write on every view, nothing is written while the
 // expiry is already more than (extend days - 1 day) away.
-// Body: { cardID }. Always answers {status:"ok"} for a well-formed request.
+// Body: { cardID, mode }; mode=app (the sender viewing their own card) never extends.
+// Always answers {status:"ok"} for a well-formed request.
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEFAULT_EXTEND_DAYS = 90;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -33,6 +34,9 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const cardID = typeof body.cardID === "string" ? body.cardID.toLowerCase() : "";
     if (!UUID_RE.test(cardID)) return json({ error: "invalid" }, 400);
+
+    // The sender looking at their own card (in-app link, mode=app) doesn't extend it.
+    if (typeof body.mode === "string" && body.mode.toLowerCase() === "app") return json({ status: "ok" });
 
     // Live = not deleted / reported / suspended. "replies_off" is still live.
     const gate = await checkCardAcceptsReplies(supabase, cardID);

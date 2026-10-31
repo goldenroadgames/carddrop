@@ -7,8 +7,11 @@ import { sendPush } from "../_shared/push.ts";
 // preview or scanner that only fetches the HTML never runs the page, so it
 // never calls this. Sets cards.first_opened_at the first time only; the sender's
 // app shows it as the "opened" eyeball, and the sender gets ONE "Your card was
-// opened" push (only the call that actually sets the column sends it).
-// Body: { cardID }. Always answers {status:"ok"} for a well-formed request.
+// opened" push (only the call that actually sets the column sends it). Every
+// open also sets last_opened_at and bumps the counter for the link's source.
+// Body: { cardID, mode } where mode is qr | email | messages | app | anything
+// else. mode=app (the sender viewing their own card) is ignored entirely.
+// Always answers {status:"ok"} for a well-formed request.
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const CORS = {
@@ -38,15 +41,19 @@ Deno.serve(async (req) => {
     const gate = await checkCardAcceptsReplies(supabase, cardID);
     if (!gate.ok && gate.error === "unavailable") return json({ status: "ok" });
 
-    // First call wins; repeats and concurrent calls change nothing.
-    const { data: claimed, error } = await supabase
-      .from("cards")
-      .update({ first_opened_at: new Date().toISOString() })
-      .eq("id", cardID)
-      .is("first_opened_at", null)
-      .select("id, sender_id");
-    if (error) console.error("card-opened update error:", error.message);
-    if (claimed && claimed.length > 0) await sendPush(supabase, claimed[0].sender_id, claimed[0].id, "opened");
+    // The sender looking at their own card (in-app link, mode=app) is not an open.
+    const mode = typeof body.mode === "string" ? body.mode.toLowerCase() : "";
+    if (mode === "app") return json({ status: "ok" });
+
+    // One atomic update (migration 130): first_opened_at only if still null,
+    // last_opened_at, and the counter for this source (qr / email / messages,
+    // anything else = other). Only the call that was the first open sends the push.
+    const { data: opened, error } = await supabase
+      .rpc("record_card_open", { p_card_id: cardID, p_mode: mode });
+    if (error) console.error("card-opened rpc error:", error.message);
+    if (opened && opened.length > 0 && opened[0].was_first) {
+      await sendPush(supabase, opened[0].out_sender_id, cardID, "opened");
+    }
 
     return json({ status: "ok" });
   } catch (err) {

@@ -63,7 +63,7 @@ struct MainTabView: View {
             .environmentObject(draftManager)
             .environmentObject(addressBook)
         }
-        .sheet(isPresented: $showInspire) {
+        .sheetOrFullScreenOnPad(isPresented: $showInspire) {
             InspireGalleryView()
                 .presentationBackground(Color(.systemBackground))
         }

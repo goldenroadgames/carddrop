@@ -10,15 +10,23 @@ Pick a photo, style it, add a message, then preview it and send. You can send it
 
 ### Why can't I send more cards?
 
-Accounts that haven't been verified by email have a monthly and lifetime limit on digital sends. Verifying your email removes the limit.
+You can send up to {{send_rate_hourly}} cards an hour and {{send_rate_daily}} a day. If you reach a limit, the app tells you to try again later or tomorrow. You also need a verified account to send, so verify your email if the app asks.
 
 ### Why can't I mail real postcards?
 
 Printed postcards can only be ordered from a verified account. Verify your email in the app, or sign in with Apple, and the option unlocks. We require this so that every mailed card can be traced to a real person.
 
+### Where can I mail a postcard?
+
+Printed postcards can be mailed to addresses in the United States only. Digital cards can be sent to anyone, anywhere.
+
 ### How do I delete a card?
 
 Delete it from your Sent or Drafts postcards. It is removed from your device, the card's images and replies are removed from our servers, and the shared link stops working immediately.
+
+### Can I hide a card's web page?
+
+Yes. Open the card on your Sent screen and untick **Share on the web**. The card's web page, and the QR code on a mailed postcard, then say that you have chosen not to share it. Replies and reactions stop while it is off, and nothing is deleted. Tick it again to bring the page back. Sending the card again by text or email also turns it back on. Hiding the page does not change how long the link stays available.
 
 ### How do I delete my account?
 
@@ -36,7 +44,7 @@ Accounts are suspended after repeated reports from recipients, or after repeated
 
 ### Someone sent me a CardDrop link. What is it?
 
-It's a digital postcard. Open the link and the card opens for you to flip, read and reply to. You don't need an account or the app to view it. A card link stays available for at least {{card_link_days}} days, and each time someone opens it, it stays available longer.
+It's a digital postcard. Open the link and the card opens for you to flip, read and reply to. You don't need an account or the app to view it. A card link stays available for at least {{card_link_days}} days, and each time someone opens it, it stays available longer. If nobody opens a link for that many days, its page says the card has expired; send the card again from the app and it works again.
 
 ### Can I reply or react?
 
@@ -46,9 +54,9 @@ Yes, unless the sender does not allow replies. Use the reply and reaction button
 
 Tap the share button under the card, then choose **Share link** to send the link, or **Share Cardfront** to share a picture of the front. The back is not shared as a picture.
 
-### What happens to replies and reactions when a card expires?
+### What happens to replies and reactions when a card's link expires?
 
-A card that nobody opens for a long time eventually expires, and when it is removed its replies and reactions are removed with it. If you send the card again, it works again, but the old replies and reactions don't come back.
+When a link has gone unopened for a long time, its page stops showing the card, but the card, with its replies and reactions, stays in your account until you delete the card or your account. If you send the card again, the link works again and the replies and reactions are still there.
 
 ### I got a physical postcard. How do I stop getting them?
 

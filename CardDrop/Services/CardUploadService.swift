@@ -405,15 +405,27 @@ enum CardUploadService {
 
     /// Asks the server whether a sent card can be shared again as is (live:
     /// its expiry was just pushed out), must be re-uploaded (files gone), or
-    /// can't be resent at all (deleted, reported or on hold). Throws if the
+    /// can't be resent at all (deleted, reported or on hold). Throws
+    /// UploadError.rateLimited at the send-rate cap, and any other error if the
     /// call fails, so the caller can fall back to sharing the existing link.
     static func checkResend(cardID: UUID) async throws -> ResendCheck {
         struct Body: Encodable { let cardID: String }
-        struct Response: Decodable { let status: String? }
-        let response: Response = try await supabase.functions.invoke(
-            "resend-card",
-            options: FunctionInvokeOptions(body: Body(cardID: cardID.uuidString.lowercased()))
-        )
+        struct Response: Decodable { let status: String?; let error: String?; let window: String? }
+        let response: Response
+        do {
+            response = try await supabase.functions.invoke(
+                "resend-card",
+                options: FunctionInvokeOptions(body: Body(cardID: cardID.uuidString.lowercased()))
+            )
+        } catch let fnError as FunctionsError {
+            // The send-rate cap answers 429 {error: "rate_limited", window}.
+            if case .httpError(_, let data) = fnError,
+               let body = try? JSONDecoder().decode(Response.self, from: data),
+               body.error == "rate_limited" {
+                throw UploadError.rateLimited(window: body.window)
+            }
+            throw fnError
+        }
         switch response.status {
         case "live":         return .live
         case "needs_upload": return .needsUpload

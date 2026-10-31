@@ -17,8 +17,6 @@ struct PostcardsView: View {
     @State private var noticeTitle = ""
     @State private var noticeMessage = ""
     @State private var showNotice = false
-    @State private var repliesPanelSnapshot: PostcardDraftSnapshot? = nil
-    @State private var showRepliesPanel = false
     @State private var sentDetailSnapshot: PostcardDraftSnapshot? = nil
     // Latest reaction/reply time per sent card; the gallery orders by the newer of this and lastModified.
     @State private var lastActivity: [UUID: Date] = [:]
@@ -132,24 +130,12 @@ struct PostcardsView: View {
             CreateFlowView()
                 .environmentObject(draftManager)
         }
-        .sheet(item: $sentDetailSnapshot) { snapshot in
+        .sheetOrFullScreenOnPad(item: $sentDetailSnapshot) { snapshot in
             SentCardDetailSheet(
                 snapshot: snapshot,
-                onSendAgain: { sendCardAgain($0) },
                 onCopyAndEdit: { copyAndEditCard($0) }
             )
             .environmentObject(draftManager)
-        }
-        .overlay(alignment: .leading) {
-            if showRepliesPanel, let snap = repliesPanelSnapshot {
-                CardRepliesPanel(snapshot: snap, onDismiss: {
-                    withAnimation(.easeInOut(duration: 0.28)) { showRepliesPanel = false }
-                })
-                .environmentObject(draftManager)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.move(edge: .leading))
-                .zIndex(10)
-            }
         }
         .fullScreenCover(item: $resumeParams) { params in
             CreateFlowView(resuming: params.draft, step: params.step, draftID: params.draftID,
@@ -286,16 +272,6 @@ struct PostcardsView: View {
         resumeParams = ResumeParams(draft: draft, step: 1, draftID: snapshot.id, originalStatus: .unsent)
     }
 
-    // "Send Again" from SentCardDetailSheet — reopens the REAL saved card
-    // (same cardID) directly at the Send step. No clone: a clone would get a
-    // fresh cardID with no baked {cardID}_front.jpg on disk, so the preview/
-    // upload would fall back to the raw unstyled photo instead of the actual
-    // styled card that was sent.
-    private func sendCardAgain(_ snapshot: PostcardDraftSnapshot) {
-        let (draft, _) = draftManager.load(snapshot)
-        resumeParams = ResumeParams(draft: draft, step: 4, draftID: snapshot.id, originalStatus: .sent)
-    }
-
     // "Copy & Edit" from SentCardDetailSheet — same clone + save-as-new-draft
     // + resume-at-Style-It behavior as CreateFlowView's onEditCard for a sent card.
     private func copyAndEditCard(_ draft: PostcardDraft) {
@@ -376,7 +352,6 @@ struct PostcardsView: View {
                         CardTileView(
                             snapshot: snapshot,
                             loadImage: { draftManager.thumbnail(for: snapshot) },
-                            loadBackImage: { nil },
                             onOpen: { openDraft(snapshot) },
                             onDelete: { deleteTargetID = snapshot.id }
                         )
@@ -407,7 +382,6 @@ struct PostcardsView: View {
                             snapshot: snapshot,
                             showsReplyBadges: true,
                             loadImage: { snapshot.cardID.flatMap { draftManager.loadFront(for: $0) } },
-                            loadBackImage: { snapshot.cardID.flatMap { draftManager.loadBack(for: $0) } },
                             onOpen: { sentDetailSnapshot = snapshot },
                             onDelete: { deleteTargetID = snapshot.id }
                         )
@@ -465,9 +439,6 @@ struct CardTileView: View {
     let snapshot: PostcardDraftSnapshot
     var showsReplyBadges: Bool = false
     let loadImage: () -> UIImage?
-    // Drafts have no baked back yet (it's only rendered at send time), so the
-    // Drafts grid passes `{ nil }` and the download saves just the front.
-    let loadBackImage: () -> UIImage?
     let onOpen: () -> Void
     let onDelete: () -> Void
 

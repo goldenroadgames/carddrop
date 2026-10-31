@@ -33,7 +33,7 @@ You are responsible for maintaining the confidentiality of your account credenti
   - Registered users can opt out at any time in Settings. When you opt out, we will not select cards from your account from that date forward; we may continue to feature cards we featured before that date.
   - If you delete a card or your account, we will remove it from our servers, but any copy already featured in our marketing and promotional materials, including example galleries shown inside the app, may remain.
   - See our Privacy Policy for more detail on this feature.
-- **Stored copies expire.** We store a copy of each card you send so that its link works. That copy expires if the link isn't opened for a while and is then deleted. Your device keeps its own copy of cards you have sent until you delete them.
+- **Stored copies.** We store a copy of each card you send, until you delete the card or your account, so that the people you send it to can open it. The back of a mailed postcard has a QR code that opens the card's web page. You can turn a card's web page off, and sending the card again by text or email turns it back on. If nobody opens a card's web page for a long time, the page stops showing the card, and sending the card again makes it work again. See our Privacy Policy for details. Your device keeps its own copy of cards you have sent until you delete them.
 - **Your responsibility.** You represent that you own or have the necessary rights to any photo, image, or content you upload, and that Your Content does not infringe any third party's rights.
 - **Recipient information.** If you submit another person's name, address, phone number, or email address to send them a card, you represent that you have their permission to do so and that you are not using the Service to harass, spam, or contact anyone against their wishes.
 
@@ -55,6 +55,8 @@ We reserve the right to review, remove, or refuse to process any content submitt
 **Reports from recipients.** Anyone who receives a card can report it. If a recipient reports a card you sent, you will be warned and you will no longer be able to mail to that recipient's address; if you are reported repeatedly, we will suspend your account and the devices you use, without further notice. Digital cards are sent from your own device through your own messaging and email apps, not by us, and you are solely responsible for the cards you send and the recipients you choose. A card that is reported is hidden and locked: you will not be able to view it in the app, delete, resend or copy it, and we keep it for about {{retention_days}} days before deleting it, even if you delete your account.
 
 **Replies.** Anyone who opens a card link can reply to it, so replies come from people we don't know and don't control. Replies must follow the rules in this section. We check replies automatically and may refuse any reply, and we limit how many can be sent from one connection. These checks are not perfect, and we do not guarantee that harmful replies will never reach you. You can turn replies off for any card or for your whole account, and you can delete individual replies, in the app.
+
+**Sending limits.** To prevent spam, we limit how many cards an account can send in an hour and in a day. If you reach a limit, you can try again later.
 
 ## 7. Physical Fulfillment and Delivery
 

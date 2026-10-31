@@ -258,9 +258,6 @@ struct PostcardDraftSnapshot: Identifiable, Codable {
     // saved before this feature existed.
     var hasSubjectCutoutImage: Bool?
 
-    // True for cards restored from Supabase — draft design data is unavailable
-    var isRestoredFromServer: Bool?
-
     // MARK: Build from live draft
 
     init(draft: PostcardDraft, currentStep: Int, status: CardStatus = .unsent,
@@ -407,19 +404,5 @@ struct PostcardDraftSnapshot: Identifiable, Codable {
         case 4:  return "Ready to send"
         default: return "In progress"
         }
-    }
-
-    static func makeRestored(cardID: UUID, recipientName: String, sentAt: Date, isLandscape: Bool) -> PostcardDraftSnapshot {
-        let draft = PostcardDraft()
-        draft.cardID = cardID
-        let parts = recipientName.components(separatedBy: " ").filter { !$0.isEmpty }
-        draft.recipientFirstName = parts.first ?? ""
-        draft.recipientLastName  = parts.dropFirst().joined(separator: " ")
-        draft.orientation        = isLandscape ? .landscape : .portrait
-        var s = PostcardDraftSnapshot(draft: draft, currentStep: 5, status: .sent,
-                                      existingID: nil, existingCreatedAt: sentAt)
-        s.lastModified          = sentAt
-        s.isRestoredFromServer  = true
-        return s
     }
 }

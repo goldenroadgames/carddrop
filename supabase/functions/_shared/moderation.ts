@@ -199,9 +199,9 @@ export async function moderateContent(
     });
   }
   for (const t of profaneTexts) {
-    flagged.add("profanity");
+    flagged.add("offensive language");
     const set = textFlagMap.get(t) ?? new Set<string>();
-    set.add("profanity");
+    set.add("offensive language");
     textFlagMap.set(t, set);
   }
   if (flagged.size === 0) return { status: "clean" };
@@ -232,8 +232,8 @@ export async function moderateContent(
   const displayParts: DisplayPart[] = parts.map((p) => ({ kind: p.kind, categories: [...p.categories], imageKeys: p.imageKeys }));
   if (profaneTexts.length > 0) {
     const textPart = displayParts.find((p) => p.kind === "text");
-    if (textPart) textPart.categories = Array.from(new Set([...textPart.categories, "profanity"])).sort();
-    else displayParts.push({ kind: "text", categories: ["profanity"] });
+    if (textPart) textPart.categories = Array.from(new Set([...textPart.categories, "offensive language"])).sort();
+    else displayParts.push({ kind: "text", categories: ["offensive language"] });
   }
   return {
     status: "flagged",
