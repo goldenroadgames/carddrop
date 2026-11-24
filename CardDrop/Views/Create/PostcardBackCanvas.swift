@@ -34,13 +34,9 @@ struct PostcardBackCanvas: View {
         // whole rendered band uniformly afterward, so shrinking the box
         // scales everything inside it by the same proportion without
         // touching any of those internal constants individually.
-        let bandDesignW: CGFloat = 1100
-        let bandDesignH: CGFloat = bandDesignW * 4 / 6 - 56 - 15
-        let bandScale: CGFloat = 0.9
-        let bandW: CGFloat = bandDesignW * bandScale
-        let bandH: CGFloat = bandDesignH * bandScale
-        let bandX: CGFloat = 53 + 10 + 10
-        let bandY: CGFloat = h - bandH - 66
+        // Top-right corner, 1/4 in inside the trim at the top and the right.
+        let bandX: CGFloat = w - BrandingBandMetrics.trimInset - BrandingBandMetrics.width
+        let bandY: CGFloat = BrandingBandMetrics.trimInset
 
         // No-ink zone top-left corner (LOB ink-free area) — used to anchor
         // the hairline guides below.
@@ -50,12 +46,11 @@ struct PostcardBackCanvas: View {
         ZStack(alignment: .topLeading) {
             Color.white
 
-            // Branding band — rendered at its design size, then scaled down
-            // as a whole (see comment above bandDesignW).
-            BrandingBand(qr2Image: qr2Image, width: bandDesignW, height: bandDesignH, borderWidth: bw)
-                .frame(width: bandDesignW, height: bandDesignH)
-                .scaleEffect(bandScale)
-                .frame(width: bandW, height: bandH)
+            // Branding band — no background; sized by BrandingBandMetrics.
+            // Drawn at 70% on the 4x6. The scaling is anchored at the badge's top-right
+            // corner, so that corner stays 1/4 in inside the trim.
+            BrandingBand(qr2Image: qr2Image)
+                .scaleEffect(BrandingBandMetrics.fourBySixScale, anchor: .topTrailing)
                 .offset(x: bandX, y: bandY)
 
             // Message text — single stepped polygon covering the same area
@@ -65,7 +60,7 @@ struct PostcardBackCanvas: View {
             if !message.isEmpty {
                 MessagePolygonLabel(
                     text: message,
-                    polygon: .fourBySix(font: draft.messageFont),
+                    polygon: .fourBySix(font: draft.messageFont, scale: draft.messageFontScale),
                     fontStyle: draft.messageFont
                 )
             }
@@ -152,9 +147,9 @@ private struct InkZoneContent: View {
     // text needed no per-font size retuning between the two saved versions).
     let fontStyle: CardbackMessageFont
 
-    // Bic Cristal ballpoint blue — matches MessagePolygonLabel's inkColor.
-    private let inkColor = Color(red: 0.11, green: 0.24, blue: 0.45)
-    private let inkUIColor = UIColor(red: 0.11, green: 0.24, blue: 0.45, alpha: 1)
+    // Plain black, matches MessageLayout.inkColor.
+    private let inkColor = Color.black
+    private let inkUIColor = UIColor.black
 
     private let fontSize: CGFloat = 120
     private let inkLineHeight: CGFloat = 110
@@ -165,6 +160,17 @@ private struct InkZoneContent: View {
     }
 
     var body: some View {
+        // Balance the zone vertically when a line is missing. With no salutation (no "To"
+        // nickname) the top is empty, so the phrase and the closing both move up. With no
+        // closing (no "From" nickname) the bottom is empty, so the phrase moves down. With
+        // neither, the phrase stays centered.
+        let noSalutationShift: CGFloat = salutation.isEmpty ? 145 : 0
+        // Where the phrase sits, up (-) or down (+) from the middle of the zone, for each
+        // combination of a salutation (To) and a closing (From).
+        // (To and From both: -40; To only: +30; From only: -145; neither: 0)
+        let phraseShift: CGFloat = salutation.isEmpty
+            ? (closing.isEmpty ? 0 : -145)
+            : (closing.isEmpty ? 30 : -40)
         ZStack(alignment: .topLeading) {
             Rectangle()
                 .fill(Color.gray.opacity(0.1))
@@ -185,13 +191,13 @@ private struct InkZoneContent: View {
                 InkTextCanvasLabel(text: phrase, font: sharedFont, lineHeight: inkLineHeight, color: inkUIColor, alignment: .center)
                     .frame(width: max(zoneWidth - 2 * phraseSideMargin, 0), height: 400)
                     .rotationEffect(.degrees(-2))
-                    .position(x: zoneLeft + zoneWidth / 2, y: zoneTop + zoneHeight / 2)
+                    .position(x: zoneLeft + zoneWidth / 2, y: zoneTop + zoneHeight / 2 + phraseShift)
             }
             if !closing.isEmpty {
                 let closeX = zoneLeft + zoneWidth * 0.3
                 let closeFrameW = cardWidth - closeX
                 let closeFrameH: CGFloat = 200
-                let closeBottomY = (zoneTop + zoneHeight) - 100
+                let closeBottomY = (zoneTop + zoneHeight) - 100 - noSalutationShift
                 InkTextCanvasLabel(text: closing, font: sharedFont, lineHeight: inkLineHeight, color: inkUIColor, alignment: .left)
                     .frame(width: closeFrameW, height: closeFrameH)
                     .rotationEffect(.degrees(-3), anchor: .leading)
@@ -279,7 +285,7 @@ private struct MessagePolygonLabel: View {
                 cgContext.textMatrix = .identity
                 cgContext.translateBy(x: 0, y: polygon.maxY)
                 cgContext.scaleBy(x: 1, y: -1)
-                CTFrameDraw(ctFrame, cgContext)
+                MessageLayout.draw(ctFrame, in: cgContext, polygon: polygon)
                 cgContext.restoreGState()
             }
         }
@@ -343,92 +349,44 @@ private struct StampEdgeShape: Shape {
 
 private struct BrandingBand: View {
     let qr2Image: UIImage?
-    let width: CGFloat
-    let height: CGFloat
-    let borderWidth: CGFloat
+    private typealias M = BrandingBandMetrics
 
     var body: some View {
-        // Same qrTotal footprint (226) as always. Padding needs to be at
-        // least the scallop radius (10, restored below) so the notches
-        // don't cut into the QR image itself.
-        let qrImageSize: CGFloat = 206
-        let qrPad:       CGFloat = 10
-        let qrTotal:     CGFloat = qrImageSize + qrPad * 2   // 226
-
-        // QR pinned to the band's top-right corner, offset from both edges
-        // by the same width as the blue border around the whole card.
-        let localX: CGFloat = width - borderWidth - qrTotal
-        let localY: CGFloat = borderWidth
-
-        // CardDrop / "On.The.FRIDGE." font sizes, with a fixed gap between them.
-        let wordmarkSize: CGFloat = 132
-        let onTheSize:    CGFloat = 72
-        let lineGap:      CGFloat = 36
-        // Display-only tweaks for the tagline: bigger so it spans the same
-        // width as the wordmark, and dropped a bit. onTheSize/lineGap above
-        // still drive textBlockHeight so nothing else in the band moves.
-        let onTheFontSize: CGFloat = 88
-        let onTheDrop:     CGFloat = 14
-
-        let wordmarkLineHeight = UIFont.systemFont(ofSize: wordmarkSize, weight: .bold).lineHeight
-        let onTheLineHeight    = UIFont.systemFont(ofSize: onTheSize, weight: .bold).lineHeight
-
-        // Vertically centered in the branding box itself.
-        let textBlockHeight: CGFloat = wordmarkLineHeight + lineGap + onTheLineHeight
-        let textBlockY: CGFloat = height / 2 - textBlockHeight / 2
-
-        // Horizontally centered between the band's left edge and the QR
-        // background's left edge.
-        let textBlockX:     CGFloat = 0
-        let textBlockWidth: CGFloat = localX
-
         ZStack(alignment: .topLeading) {
-            Color.brandBlue
+            // No background. Everything is left aligned: wordmark, QR (black) with "Scan to Reply"
+            // beside it, then the tagline.
+            CardDropWordmark(size: M.wordmarkSize, dropOffset: M.dropOffset, color: .brandBlue)
+                .fixedSize()
+                .offset(x: 0, y: -M.capTopInset)
 
             if let qr2 = qr2Image {
                 Image(uiImage: qr2)
                     .interpolation(.none)
                     .resizable()
-                    .frame(width: qrImageSize, height: qrImageSize)
-                    .padding(qrPad)
-                    .background(StampEdgeShape(scallopRadius: 10).fill(Color.white))
-                    .offset(x: localX, y: localY)
+                    .frame(width: M.qrSize, height: M.qrSize)
+                    .offset(x: M.qrX, y: M.qrTop)
             }
 
-            VStack(alignment: .center, spacing: 0) {
-                CardDropWordmark(
-                    size: wordmarkSize,
-                    dropOffset: 30,
-                    color: .white
-                )
-                .background(Color.clear)
-                .padding(.top, -10)
+            (Text("On").font(.system(size: M.taglineSize, weight: .bold))
+                + Text(".").font(.system(size: M.taglineSize, weight: .semibold))
+                + Text("The").font(.system(size: M.taglineSize, weight: .bold))
+                + Text(".").font(.system(size: M.taglineSize, weight: .semibold))
+                + Text("FRIDGE").font(.custom("Inter-ExtraBold", size: M.taglineSize))
+                + Text(".").font(.system(size: M.taglineSize, weight: .semibold)))
+                .foregroundColor(.brandBlue)
+                .fixedSize()
+                .frame(width: M.coreWidth, alignment: .leading)
+                .offset(x: 0, y: M.taglineTop)
 
-                Text("On.The.\(Text("FRIDGE.").fontWeight(.bold))")
-                .font(.system(size: onTheFontSize, weight: .medium))
-                .foregroundColor(.white)
-                .padding(.top, lineGap + onTheDrop)
-            }
-            .frame(width: textBlockWidth, height: textBlockHeight, alignment: .top)
-            .offset(x: textBlockX + 40, y: textBlockY - 60 + 20)
-
-            // Lower-right corner of the branding box, inset 56px from the
-            // right edge, same vertical position as before — measured to
-            // the text's BOTTOM edge (not its top), since the band's bottom
-            // now sits flush with the card's bottom edge where the blue
-            // border (drawn last, on top of everything) covers the outer
-            // borderWidth-thick strip. Anchoring from the top instead would
-            // let the text's body sink into that strip and get painted over
-            // by the border.
-            let scanQRLineHeight = UIFont.systemFont(ofSize: 54, weight: .semibold).lineHeight
-            Text("Scan QR to Flip it and Reply")
-                .font(.system(size: 54, weight: .semibold))
-                .foregroundColor(.white)
-                // Centered on the same horizontal span as the CardDrop
-                // wordmark (which is itself center-aligned within
-                // textBlockWidth), so the two share a horizontal center.
-                .frame(width: textBlockWidth, alignment: .center)
-                .offset(x: textBlockX + 40, y: height - 56 - scanQRLineHeight - 10 - 20 - 10)
+            // "Scan to Reply", turned to read top to bottom, in a strip right of the QR,
+            // centered on the QR's height.
+            Text("Scan to Reply")
+                .font(.system(size: M.scanSize, weight: .regular))
+                .foregroundColor(.black)
+                .fixedSize()
+                .rotationEffect(.degrees(90))
+                .position(x: M.stripCenterX, y: M.qrTop + M.qrSize / 2)
         }
+        .frame(width: M.width, height: M.height, alignment: .topLeading)
     }
 }

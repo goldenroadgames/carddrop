@@ -32,66 +32,236 @@ enum GreetingsBadgeRenderer {
     static let letterEdgeClearance: CGFloat = 75
 
     // Guaranteed minimum clearance from the CARD's own left/right edges —
-    // 0.5in at 300dpi. Applies to both .center (via the maxBadgeWidth cap
+    // 1/2in (150pt) at 300dpi from the bleed edge (1/4in inside the safe zone).
+    // Applies to both .center (via the maxBadgeWidth cap
     // below, since a centered badge's clearance is exactly (canvasWidth -
     // badgeWidth)/2) and .left/Tilt (via the rotated-bounding-box math in
-    // GreetingsFixedPosition.center()) — must match the literal `150` used
-    // there.
+    // GreetingsFixedPosition.center(), which reads this constant).
     static let cardEdgeClearance: CGFloat = 150
 
-    static func render(overlay: GreetingsOverlay, isLandscape: Bool) -> (image: UIImage, size: CGSize)? {
-        let referenceWidth: CGFloat = isLandscape ? 2775 : 1875
-        let preset = GreetingsPreset.find(overlay.presetID)
-        let scriptFontSize = GreetingsGeometry.scriptFontSize(for: overlay.scriptText, isLandscape: isLandscape, scale: 1.0)
-        let targetHeight: CGFloat = 225  // 1in at 300dpi, printScale = 1.0
-        // Cap the badge's own (unrotated) width so that, once centered
-        // (.center) or rotated-and-placed (.left/Tilt, per its own math),
-        // the letters never land closer than cardEdgeClearance to the
-        // card's left/right edges — a long word shrinks its font rather
-        // than overflowing that guarantee.
-        let bigWordFontSize = GreetingsGeometry.bigWordFontSize(
-            forLetterHeight: targetHeight, maxBadgeWidth: referenceWidth - 2 * cardEdgeClearance, word: overlay.word,
-            scriptText: overlay.scriptText, fontName: GreetingsGeometry.bigWordFontName, scriptFontSize: scriptFontSize,
-            isLandscape: isLandscape, printScale: 1.0)
+    // The editor's live preview is drawn at this share of the print resolution (the print
+    // bake always uses 1). The image keeps its size in print px (points); only its pixel
+    // count is lower, which makes each redraw while a slider moves much cheaper.
+    static let editorScale: CGFloat = 0.5
 
-        // letterEdgeClearance (1/4in at 300dpi) of padding per side between
-        // the letters and the badge's own (un-rotated) edge — for Tilt, the
-        // real guarantee against the CARD's edges comes from the rotated-
-        // bounding-box clearance math in GreetingsFixedPosition.center(...)
-        // instead; this is just the letters' inset from their own badge box.
-        let extraHorizontalPad: CGFloat = letterEdgeClearance
+    // Everything a render needs that doesn't depend on drag offsets.
+    private struct RenderInputs {
+        let overlay: GreetingsOverlay
+        let isLandscape: Bool
+        let preset: GreetingsPreset
+        let actualSizes: (script: CGFloat, bigWord: CGFloat)
+        let referenceSizes: (script: CGFloat, bigWord: CGFloat)
+        let scriptColorOverride: Color?
+        let scriptBorderColor: Color
 
-        // "greetings from" script color — the user's explicit swatch pick,
-        // or the current scheme's own default (preset.scriptColor, except
-        // dark blue for contrast against the harvest-gold .cream badge)
-        // when they haven't chosen one. Picking a new color scheme resets
-        // scriptColorChoice to nil (see GreetingsCaptionEditPanel), so this
-        // default re-takes effect until the user overrides it again.
-        let schemeDefaultScriptColor: Color = overlay.badgeColorChoice == .cream ? .greetingsBlueDark : preset.scriptColor
-        let scriptColorOverride: Color? = overlay.scriptColorChoice?.color ?? schemeDefaultScriptColor
-
-        // Halo's color is fixed per scriptColorChoice (see
-        // GreetingsScriptColor.haloColor), independent of badgeColorChoice —
-        // only shows when the user has explicitly picked one of the 5 script
-        // swatches (there's no defined halo for the unpicked scheme-default
-        // color) AND the Halo toggle is on.
-        let scriptBorderColor: Color = overlay.haloEnabled ? (overlay.scriptColorChoice?.haloColor ?? .clear) : .clear
+        init(overlay: GreetingsOverlay, isLandscape: Bool) {
+            self.overlay = overlay
+            self.isLandscape = isLandscape
+            preset = GreetingsPreset.resolve(presetID: overlay.presetID, customColor: overlay.customColor, customDrop: overlay.customDrop)
+            // Sizes come from the sliders (or the defaults / an old banner's own
+            // sizes); a long word still shrinks to fit between the card-edge
+            // margins — see GreetingsOverlay.resolvedFontSizes.
+            actualSizes = overlay.resolvedFontSizes(isLandscape: isLandscape)
+            referenceSizes = overlay.resolvedFontSizes(isLandscape: isLandscape, reference: true)
+            // "greetings from" script color — the user's explicit swatch pick,
+            // or the current scheme's own default (preset.scriptColor, except
+            // dark blue for contrast against the harvest-gold .cream badge)
+            // when they haven't chosen one. Picking a new color scheme resets
+            // scriptColorChoice to nil (see GreetingsCaptionEditPanel), so this
+            // default re-takes effect until the user overrides it again.
+            let schemeDefaultScriptColor: Color = overlay.badgeColorChoice == .cream ? .greetingsBlueDark : preset.scriptColor
+            scriptColorOverride = overlay.scriptCustomColor ?? overlay.scriptColorChoice?.color ?? schemeDefaultScriptColor
+            // Halo's color is fixed per scriptColorChoice (see
+            // GreetingsScriptColor.haloColor), independent of badgeColorChoice —
+            // only shows when the user has explicitly picked one of the 5 script
+            // swatches (there's no defined halo for the unpicked scheme-default
+            // color) AND the Halo toggle is on.
+            scriptBorderColor = overlay.haloEnabled ? (overlay.haloChoice == .auto ? (overlay.scriptCustomColor.map { GreetingsScriptColor.autoHalo(for: $0) } ?? overlay.scriptColorChoice?.haloColor ?? .clear) : overlay.scriptHaloColor) : .clear
+        }
 
         // Rendered WITHOUT the background rectangle (transparent) — the
         // caller draws that separately, live, so backgroundOpacity can be
         // dragged/animated without invalidating this cached bitmap at all.
-        let view = GreetingsCaptionView(
-            word: overlay.word, rawScriptText: overlay.scriptText, preset: preset, bigWordFontSize: bigWordFontSize,
-            scriptFontSize: scriptFontSize, isLandscape: isLandscape, printScale: 1.0,
-            scriptColorOverride: scriptColorOverride,
-            drawsBackground: false,
-            extraHorizontalPad: extraHorizontalPad,
-            isTilt: overlay.fixedPosition.isTilt,
-            scriptBorderColor: scriptBorderColor)
+        func view(_ sizes: (script: CGFloat, bigWord: CGFloat), showScript: Bool = true, showBigWord: Bool = true) -> GreetingsCaptionView {
+            GreetingsCaptionView(
+                word: overlay.word, rawScriptText: overlay.scriptText, preset: preset, bigWordFontSize: sizes.bigWord,
+                scriptFontSize: sizes.script, isLandscape: isLandscape, printScale: 1.0,
+                scriptColorOverride: scriptColorOverride,
+                drawsBackground: false,
+                // letterEdgeClearance (1/4in at 300dpi) of padding per side between
+                // the letters and the badge's own (un-rotated) edge — for Tilt, the
+                // real guarantee against the CARD's edges comes from the rotated-
+                // bounding-box clearance math in GreetingsFixedPosition.center(...)
+                // instead; this is just the letters' inset from their own badge box.
+                extraHorizontalPad: GreetingsBadgeRenderer.letterEdgeClearance,
+                isTilt: overlay.fixedPosition.isTilt,
+                scriptBorderColor: scriptBorderColor,
+                showScript: showScript, showBigWord: showBigWord)
+        }
+    }
 
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 1
+    // Reference-layout sizes already measured, so dragging a size slider
+    // doesn't re-render the reference layout on every tick.
+    private static var referenceSizeCache: [String: CGSize] = [:]
+
+    /// The banner's bitmap size: the natural size of the words at their
+    /// current sizes, never smaller than the reference layout (the defaults,
+    /// or an old banner's own sizes) — it grows only when the words need more.
+    private static func bannerSize(_ inputs: RenderInputs, naturalSize: CGSize, scale: CGFloat) -> CGSize {
+        let overlay = inputs.overlay
+        if inputs.actualSizes == inputs.referenceSizes { return naturalSize }
+        let cacheKey = "\(overlay.word)|\(overlay.scriptText)|\(inputs.isLandscape)|\(overlay.fixedPosition.isTilt)|\(overlay.bannerIsLegacy)"
+        let referenceSize: CGSize
+        if let cached = referenceSizeCache[cacheKey] {
+            referenceSize = cached
+        } else {
+            let refRenderer = ImageRenderer(content: inputs.view(inputs.referenceSizes))
+            refRenderer.scale = scale
+            guard let refImage = refRenderer.uiImage else { return naturalSize }
+            referenceSize = refImage.size
+            if referenceSizeCache.count > 40 { referenceSizeCache.removeAll() }
+            referenceSizeCache[cacheKey] = referenceSize
+        }
+        return CGSize(width: max(naturalSize.width, referenceSize.width), height: max(naturalSize.height, referenceSize.height))
+    }
+
+    // Draws `image` centered in a transparent bitmap of `size`.
+    private static func centered(_ image: UIImage, in size: CGSize, scale: CGFloat) -> UIImage {
+        if size == image.size { return image }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(at: CGPoint(x: (size.width - image.size.width) / 2, y: (size.height - image.size.height) / 2))
+        }
+    }
+
+    // MARK: Per-element layers (for dragging)
+
+    /// The two elements as separate banner-size bitmaps, laid out exactly as
+    /// in the combined render (the other element is just invisible), plus
+    /// the box each one's visible pixels occupy inside the banner.
+    struct Layers {
+        let key: String
+        let scale: CGFloat        // pixels per print px of the two bitmaps (1 = full size)
+        let size: CGSize          // banner size, print px
+        let bigWord: UIImage
+        let script: UIImage
+        let bigWordBounds: CGRect?   // nil when nothing is drawn (blank word)
+        let scriptBounds: CGRect?
+    }
+
+    /// Everything that changes how the elements look or lay out — NOT the
+    /// drag offsets. Two overlays with the same key have identical layers.
+    static func layersKey(overlay: GreetingsOverlay, isLandscape: Bool) -> String {
+        let custom = overlay.presetID == GreetingsPreset.customID
+        return [
+            overlay.word, overlay.scriptText, overlay.presetID,
+            custom ? overlay.customColor.hexKey : "", custom ? (overlay.customDrop?.rawValue ?? "auto") : "",
+            overlay.fixedPosition.rawValue, overlay.badgeColorChoice.rawValue,
+            overlay.scriptColorChoice?.rawValue ?? "-", overlay.scriptCustomColor?.hexKey ?? "-", overlay.haloEnabled ? "halo\(overlay.haloChoice.rawValue)" : "nohalo",
+            overlay.scriptSizePt.map { "\($0)" } ?? "-", overlay.bigWordHeightInches.map { "\($0)" } ?? "-",
+            overlay.bannerIsLegacy ? "legacy" : "new", isLandscape ? "L" : "P"
+        ].joined(separator: "|")
+    }
+
+    private static var layersCache: [String: Layers] = [:]
+
+    static func renderLayers(overlay: GreetingsOverlay, isLandscape: Bool, scale: CGFloat = 1) -> Layers? {
+        let key = layersKey(overlay: overlay, isLandscape: isLandscape)
+        let cacheKey = "\(key)|\(scale)"
+        if let cached = layersCache[cacheKey] { return cached }
+        let inputs = RenderInputs(overlay: overlay, isLandscape: isLandscape)
+        let natural = ImageRenderer(content: inputs.view(inputs.actualSizes))
+        natural.scale = scale
+        guard let naturalImage = natural.uiImage else { return nil }
+        let size = bannerSize(inputs, naturalSize: naturalImage.size, scale: scale)
+
+        func layer(showScript: Bool, showBigWord: Bool) -> UIImage? {
+            let r = ImageRenderer(content: inputs.view(inputs.actualSizes, showScript: showScript, showBigWord: showBigWord)
+                .frame(width: size.width, height: size.height))
+            r.scale = scale
+            return r.uiImage
+        }
+        guard let bigWord = layer(showScript: false, showBigWord: true),
+              let script = layer(showScript: true, showBigWord: false) else { return nil }
+        let layers = Layers(key: key, scale: scale, size: size, bigWord: bigWord, script: script,
+                            bigWordBounds: visibleBounds(of: bigWord), scriptBounds: visibleBounds(of: script))
+        if layersCache.count > 6 { layersCache.removeAll() }
+        layersCache[cacheKey] = layers
+        return layers
+    }
+
+    /// Box of the pixels that are actually drawn (any alpha), in print px (the image's size in points).
+    private static func visibleBounds(of image: UIImage) -> CGRect? {
+        guard let cg = image.cgImage else { return nil }
+        let w = cg.width, h = cg.height
+        guard w > 0, h > 0 else { return nil }
+        var pixels = [UInt8](repeating: 0, count: w * h)
+        let drawn = pixels.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return nil }
+        var minX = w, minY = h, maxX = -1, maxY = -1
+        for y in 0..<h {
+            let row = y * w
+            for x in 0..<w where pixels[row + x] > 8 {
+                if x < minX { minX = x }
+                if x > maxX { maxX = x }
+                if y < minY { minY = y }
+                maxY = y
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return nil }
+        // Pixels -> print px (points): the picture may have fewer pixels than points.
+        let k = image.size.width / CGFloat(w)
+        return CGRect(x: CGFloat(minX) * k, y: CGFloat(minY) * k, width: CGFloat(maxX - minX + 1) * k, height: CGFloat(maxY - minY + 1) * k)
+    }
+
+    /// `offset` limited so `bounds` moved by it stays inside the banner.
+    static func clamp(_ offset: CGSize, bounds: CGRect?, banner: CGSize) -> CGSize {
+        guard let b = bounds else { return .zero }
+        let minDX = -b.minX, maxDX = banner.width - b.maxX
+        let minDY = -b.minY, maxDY = banner.height - b.maxY
+        return CGSize(width: min(max(offset.width, min(minDX, maxDX)), max(minDX, maxDX)),
+                      height: min(max(offset.height, min(minDY, maxDY)), max(minDY, maxDY)))
+    }
+
+    /// Composites the two layers (big word underneath, "greetings from" on
+    /// top) at the given offsets, clamped to the banner.
+    static func composite(_ layers: Layers, scriptOffset: CGSize, bigWordOffset: CGSize) -> UIImage {
+        let sOff = clamp(scriptOffset, bounds: layers.scriptBounds, banner: layers.size)
+        let bOff = clamp(bigWordOffset, bounds: layers.bigWordBounds, banner: layers.size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = layers.scale
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: layers.size, format: format).image { _ in
+            layers.bigWord.draw(at: CGPoint(x: bOff.width, y: bOff.height))
+            layers.script.draw(at: CGPoint(x: sOff.width, y: sOff.height))
+        }
+    }
+
+    static func render(overlay: GreetingsOverlay, isLandscape: Bool, scale: CGFloat = 1) -> (image: UIImage, size: CGSize)? {
+        // Dragged elements: composite the two cached layers at their offsets.
+        if overlay.scriptOffset != .zero || overlay.bigWordOffset != .zero,
+           let layers = renderLayers(overlay: overlay, isLandscape: isLandscape, scale: scale) {
+            let image = composite(layers, scriptOffset: overlay.scriptOffset, bigWordOffset: overlay.bigWordOffset)
+            return (image, layers.size)
+        }
+
+        let inputs = RenderInputs(overlay: overlay, isLandscape: isLandscape)
+        let renderer = ImageRenderer(content: inputs.view(inputs.actualSizes))
+        renderer.scale = scale
         guard let image = renderer.uiImage else { return nil }
-        return (image, image.size)
+        // The banner is never smaller than the reference layout and grows only
+        // when the current sizes need more room. Words smaller than the
+        // reference sit centered in a bitmap of the reference size, so the
+        // banner and the room to arrange the words stay fixed.
+        let size = bannerSize(inputs, naturalSize: image.size, scale: scale)
+        return (centered(image, in: size, scale: scale), size)
     }
 }

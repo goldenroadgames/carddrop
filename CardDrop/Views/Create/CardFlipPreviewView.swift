@@ -27,6 +27,7 @@ struct CardFlipPreviewView: View {
                                 qrOverlays: draft.qrOverlays,
                                 burstOverlays: draft.burstOverlays,
                                 greetingsOverlays: draft.greetingsOverlays,
+                                emojiGroups: draft.emojiGroups,
                                 subjectCutoutImage: draft.subjectCutoutComposedImage,
                                 size: frontFrame
                             )

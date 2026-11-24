@@ -12,6 +12,17 @@ private struct ImgSizeKey: PreferenceKey {
     static func reduce(value: inout CGSize, nextValue: () -> CGSize) { value = nextValue() }
 }
 
+// Heights measured for the floating panel and for the bottom inset, so the photo
+// can shrink to clear a floating panel (see `panelReserve`).
+private struct FloatingPanelHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+private struct BottomInsetHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 // Returns the first SF Symbol name that exists on the running iOS version
 // (UIImage(systemName:) is nil for unknown names); falls back to the last.
 private func firstAvailableSymbol(_ names: String...) -> String {
@@ -47,8 +58,6 @@ private struct CaptionColorPreset: Identifiable {
     static let all: [CaptionColorPreset] = [
         CaptionColorPreset(id: 0, font: .black,         background: .white,          border: true),
         CaptionColorPreset(id: 1, font: .black,         background: .standardYellow, border: true),
-        CaptionColorPreset(id: 2, font: .greetingsRed,  background: .white,          border: false),
-        CaptionColorPreset(id: 3, font: .brandBlue,     background: .white,          border: false),
         CaptionColorPreset(id: 4, font: .white,         background: .black,          border: false),
         CaptionColorPreset(id: 5, font: .white,         background: .greetingsRed,   border: false),
         CaptionColorPreset(id: 6, font: .white,         background: .brandBlue,      border: false),
@@ -72,326 +81,6 @@ extension CaptionColorPreset {
     }
 }
 
-// What the Caption sheet does to an EXISTING caption when opened from a tap on
-// the card: each control edits the caption live, and Delete removes it.
-private struct CaptionEditActions {
-    let setText: (String) -> Void
-    let setStyle: (TextBgStyle) -> Void
-    let setColors: (CaptionColorPreset) -> Void
-    let delete: () -> Void
-}
-
-// Small sheet shown when Caption is tapped: enter the phrase (may be left
-// blank), pick a container style and a color preset, then Save creates the
-// overlay (the trash icon closes without adding one). "More fonts
-// and colors" adds it and opens the full edit panel. Tapping an existing caption
-// on the card opens this same sheet in edit mode (`edit` set): changes apply
-// live and the trash icon deletes the caption.
-private struct CaptionQuickAddSheet: View {
-    let edit: CaptionEditActions?
-    let onAdd: (String, TextBgStyle, CaptionColorPreset) -> Void
-    // New: add the caption, then open the full panel. Edit: just open the panel.
-    let onMore: (String, TextBgStyle, CaptionColorPreset) -> Void
-    let onClose: () -> Void   // hides the panel (the step owns the show flag)
-    @State private var text: String
-    @State private var style: TextBgStyle
-    // nil = an existing caption whose colors don't match any preset.
-    @State private var colors: CaptionColorPreset?
-
-    init(edit: CaptionEditActions? = nil,
-         initialText: String = "",
-         initialStyle: TextBgStyle = .speech,
-         initialColors: CaptionColorPreset? = CaptionColorPreset.all[0],
-         onAdd: @escaping (String, TextBgStyle, CaptionColorPreset) -> Void,
-         onMore: @escaping (String, TextBgStyle, CaptionColorPreset) -> Void,
-         onClose: @escaping () -> Void) {
-        self.onClose = onClose
-        self.edit = edit
-        self.onAdd = onAdd
-        self.onMore = onMore
-        _text = State(initialValue: initialText)
-        _style = State(initialValue: initialStyle)
-        _colors = State(initialValue: initialColors)
-    }
-    @FocusState private var textFocused: Bool
-    private let charLimit = 40
-    private let styleOrder = TextBgStyle.displayOrder
-    private let labelGap: CGFloat = 6       // label → its control (was 16)
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: labelGap) {
-            Text(edit == nil ? "Enter Caption" : "Caption")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(.brandBlue)
-            // Vertical axis: wraps, and Return inserts a line break. Reserves
-            // exactly 3 rows of height.
-            TextField("Your caption", text: $text, axis: .vertical)
-                .lineLimit(3, reservesSpace: true)
-                .textFieldStyle(.roundedBorder)
-                .focused($textFocused)
-                .onChange(of: text) { _, new in
-                    if new.count > charLimit { text = String(new.prefix(charLimit)) }
-                    edit?.setText(text)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: labelGap) {
-            Text("Style")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(.brandBlue)
-            HStack(spacing: 8) {
-                ForEach(styleOrder, id: \.self) { s in
-                    Button(action: { style = s; edit?.setStyle(s) }) {
-                        Image(systemName: s.systemImage)
-                            .font(.system(size: 18))
-                            .accessibilityLabel(s.displayName)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(style == s ? Color.accentColor : Color(.secondarySystemBackground))
-                        .foregroundColor(style == s ? .white : .primary)
-                        .cornerRadius(8)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            }
-
-            VStack(alignment: .leading, spacing: labelGap) {
-            Text("Color")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(.brandBlue)
-            // Each swatch: the preset's background color as a circle, with an
-            // "A" in its font color.
-            HStack(spacing: 8) {
-                ForEach(CaptionColorPreset.all) { preset in
-                    Button(action: { colors = preset; edit?.setColors(preset) }) {
-                        Text("A")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundColor(preset.font)
-                            .frame(width: 36, height: 36)
-                            .background(preset.background)
-                            .clipShape(Circle())
-                            // The preset's real border (black, or the font color),
-                            // drawn inside the circle so the swatch previews the
-                            // finished look — and a white border stays visible
-                            // against the sheet's white background.
-                            .overlay(Circle().strokeBorder(
-                                preset.borderUsesFontColor ? preset.font : Color.black,
-                                lineWidth: 3)
-                                .opacity(preset.border ? 1 : 0))
-                            .overlay(
-                                Circle()
-                                    .stroke(Color.accentColor, lineWidth: 2.5)
-                                    .padding(-3)
-                                    .opacity(colors?.id == preset.id ? 1 : 0)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .frame(maxWidth: .infinity)
-                }
-            }
-            .padding(.top, 3)
-            }
-
-            // Same order as the full panels' last row: Save, trash.
-            HStack(spacing: 8) {
-                // Same pill as the "Save" button in the full caption panel.
-                Button("Save") {
-                    // Edit mode has already applied every change live.
-                    if edit == nil { onAdd(text, style, colors ?? CaptionColorPreset.all[0]) }
-                    onClose()
-                }
-                .savePill()
-                // Same trash button as the full edit panels. On a new caption
-                // (nothing added yet) it just closes without adding one.
-                Button(action: { edit?.delete(); onClose() }) {
-                    Image(systemName: "trash").foregroundColor(.red)
-                }
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
-                Spacer()
-                Button("More fonts and colors") {
-                    onMore(text, style, colors ?? CaptionColorPreset.all[0])
-                    onClose()
-                }
-                .font(.subheadline.weight(.semibold))   // same as the Save pill
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            }
-        }
-        // Same padding + opaque background as the full edit panels; the step's
-        // bottom overlay supplies the material, corners, margins and shadow.
-        .padding(.horizontal)
-        .padding(.vertical, 10)
-        .background(Color(.systemBackground))
-        // Edit mode doesn't auto-focus: the keyboard would cover the card.
-        .onAppear { textFocused = edit == nil }
-    }
-}
-
-// Small sheet shown when Greetings is tapped and the card has no badge yet:
-// Intro (top script line, prefilled "greetings from"), Marquee (the big word,
-// prefilled "CardDrop"; if the user clears it, it stays blank — nothing refills
-// it), and Position. Colors/halo/background use defaults; the
-// full panel (tap the badge) has everything else.
-private struct GreetingsQuickAddSheet: View {
-    // Starting values (the parent has already put a badge with these on the
-    // card); `onChange` fires on every edit so the card's badge updates live.
-    let initialIntro: String
-    let initialMarquee: String
-    let initialPosition: GreetingsFixedPosition
-    let initialColor: GreetingsBadgeColor
-    let onChange: (String, String, GreetingsFixedPosition, GreetingsBadgeColor) -> Void
-    let onAdd: () -> Void
-    // Non-nil = editing the badge already on the card (trash deletes it);
-    // nil = a new badge (trash closes without adding).
-    let onDelete: (() -> Void)?
-    // New: confirms the add and opens the full panel. Edit: just opens the panel.
-    let onMore: () -> Void
-    let onClose: () -> Void   // hides the panel (the step owns the show flag)
-    @State private var intro: String
-    @State private var marquee: String
-    @State private var position: GreetingsFixedPosition
-    @State private var badgeColor: GreetingsBadgeColor
-    @FocusState private var focusedField: Field?
-    private enum Field { case intro, marquee }
-    private let introLimit = 25
-    private let marqueeLimit = 20
-    private let labelWidth: CGFloat = 104   // wide enough for "Background" at 17pt semibold
-
-    init(initialIntro: String, initialMarquee: String, initialPosition: GreetingsFixedPosition,
-         initialColor: GreetingsBadgeColor,
-         onChange: @escaping (String, String, GreetingsFixedPosition, GreetingsBadgeColor) -> Void,
-         onAdd: @escaping () -> Void,
-         onDelete: (() -> Void)? = nil,
-         onMore: @escaping () -> Void,
-         onClose: @escaping () -> Void) {
-        self.onClose = onClose
-        self.initialIntro = initialIntro
-        self.initialMarquee = initialMarquee
-        self.initialPosition = initialPosition
-        self.initialColor = initialColor
-        self.onChange = onChange
-        self.onAdd = onAdd
-        self.onDelete = onDelete
-        self.onMore = onMore
-        _intro = State(initialValue: initialIntro)
-        _marquee = State(initialValue: initialMarquee)
-        _position = State(initialValue: initialPosition)
-        _badgeColor = State(initialValue: initialColor)
-    }
-
-    private func label(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundColor(.brandBlue)
-            .frame(width: labelWidth, alignment: .leading)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 8) {
-                label("Intro")
-                TextField("greetings from", text: $intro)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($focusedField, equals: .intro)
-                    .onChange(of: intro) { _, new in
-                        if new.count > introLimit { intro = String(new.prefix(introLimit)) }
-                    }
-            }
-
-            HStack(spacing: 8) {
-                label("Marquee")
-                TextField("Mom, Missouri, Buddy…", text: $marquee)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($focusedField, equals: .marquee)
-                    .onChange(of: marquee) { _, new in
-                        if new.count > marqueeLimit { marquee = String(new.prefix(marqueeLimit)) }
-                    }
-            }
-
-            HStack(spacing: 8) {
-                label("Position")
-                // Same segmented control the Write step's phrase filter uses.
-                CompactSegmentedControl(
-                    options: GreetingsFixedPosition.allCases.map { $0.displayName },
-                    selection: Binding(
-                        get: { position.displayName },
-                        set: { name in
-                            if let p = GreetingsFixedPosition.allCases.first(where: { $0.displayName == name }) {
-                                position = p
-                            }
-                        }
-                    )
-                )
-            }
-
-            // Badge background color (no opacity here — that's in the full panel).
-            HStack(spacing: 8) {
-                label("Background")
-                ForEach(GreetingsBadgeColor.allCases) { choice in
-                    Group {
-                        if choice == .transparent {
-                            Image(systemName: "circle.slash")
-                                .font(.system(size: 26))
-                                .foregroundColor(.secondary)
-                                .frame(width: 28, height: 28)
-                        } else {
-                            Circle().fill(choice.color)
-                                .frame(width: 28, height: 28)
-                        }
-                    }
-                    .overlay(
-                        Circle()
-                            .stroke(Color.primary.opacity(badgeColor == choice ? 0.8 : 0.15),
-                                    lineWidth: badgeColor == choice ? 2.5 : 1)
-                    )
-                    .frame(maxWidth: .infinity)
-                    .onTapGesture { badgeColor = choice }
-                }
-            }
-
-            // Same order as the full panels' last row: Save, trash.
-            HStack(spacing: 8) {
-                Button("Save") {
-                    onAdd()
-                    onClose()
-                }
-                .savePill()
-                // Same trash button as the full edit panels. On a new badge
-                // (not confirmed yet) the sheet closes unconfirmed and the
-                // preview badge is removed.
-                Button(action: { onDelete?(); onClose() }) {
-                    Image(systemName: "trash").foregroundColor(.red)
-                }
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
-                Spacer()
-                Button("More fonts and colors") {
-                    onMore()
-                    onClose()
-                }
-                .font(.subheadline.weight(.semibold))   // same as the Save pill
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            }
-        }
-        // Same padding + opaque background as the full edit panels; the step's
-        // bottom overlay supplies the material, corners, margins and shadow.
-        .padding(.horizontal)
-        .padding(.vertical, 10)
-        .background(Color(.systemBackground))
-        // (No auto-focus here, unlike the Caption sheet: the keyboard would
-        // cover the card, and the point is to see the default badge on open.)
-        // Live: push every edit to the badge already sitting on the card.
-        .onChange(of: intro)      { _, _ in onChange(intro, marquee, position, badgeColor) }
-        .onChange(of: marquee)    { _, _ in onChange(intro, marquee, position, badgeColor) }
-        .onChange(of: position)   { _, _ in onChange(intro, marquee, position, badgeColor) }
-        .onChange(of: badgeColor) { _, _ in onChange(intro, marquee, position, badgeColor) }
-    }
-}
-
 struct TextOverlayStepView: View {
     @ObservedObject var draft: PostcardDraft
     var onNext: () -> Void
@@ -399,6 +88,8 @@ struct TextOverlayStepView: View {
     var onAlterPhoto: () -> Void = {}
     // Jump to another step (used when a flagged field lives on a later step).
     var onGoToStep: (Int) -> Void = { _ in }
+    // The flow's top-right Close uses this to save/close an open object editor.
+    @ObservedObject var editorHook = EditorCloseHook()
 
     @EnvironmentObject private var appSettings: AppSettings
 
@@ -406,14 +97,18 @@ struct TextOverlayStepView: View {
     @State private var selectedQRIndex: Int? = nil
     @State private var selectedBurstIndex: Int? = nil
     @State private var selectedGreetingsIndex: Int? = nil
+    // True while a caption or the Greetings badge is being dragged: shows the safe-zone guide line.
+    @State private var objectMoving = false
+    // Emoji wand (panel open, live stroke, selection).
+    @StateObject private var wand = EmojiWandState()
     // Renders the photo with whatever filter was already chosen back on
     // Choose Photo — this step doesn't offer a filter picker of its own.
     @State private var cachedFilteredImage: UIImage? = nil
     @State private var lastImgSize: CGSize = .zero
     @State private var keyboardHeight: CGFloat = 0
+    @State private var floatingPanelHeight: CGFloat = 0
+    @State private var bottomInsetHeight: CGFloat = 0
     @State private var isGeneratingSubjectCutout = false
-    @State private var showingCaptionSheet = false
-    @State private var showingGreetingsSheet = false
     // Content-safety check on the captions and greetings banner when Next is
     // tapped (the same check runs again on Write Card and at send time).
     @State private var isModerating = false
@@ -426,24 +121,17 @@ struct TextOverlayStepView: View {
     // Live-preview state for the Greetings quick-add sheet: a real badge is put
     // on the card when the sheet opens and edited as the user types. If the
     // sheet closes without Save, it's removed and the photo/cutout put back.
-    @State private var pendingGreetingsImgSize: CGSize = .zero
-    @State private var greetingsPreviewID: UUID?
-    @State private var greetingsAddConfirmed = false
-    @State private var greetingsRestoreScale: CGFloat = 1
-    @State private var greetingsRestoreOffset: CGSize = .zero
     @State private var greetingsStartedCutout = false
-    // Quick sheets reopened on an EXISTING object (tap on the card): which
-    // caption / whether the badge is being edited, what to do once the sheet has
-    // closed ("More options" → select the object so the full panel opens;
-    // Delete → remove the badge).
-    @State private var captionEditID: UUID?
-    @State private var pendingFullCaptionID: UUID?
-    @State private var greetingsEditing = false
-    @State private var greetingsOpenFullPanel = false
-    @State private var greetingsDeleteRequested = false
-    // Canvas width captured when the Caption button is tapped, since the sheet's
-    // onAdd closure runs after the button row's imgSize is out of scope.
-    @State private var pendingCaptionCanvasWidth: CGFloat = 0
+    // The caption the Caption button just put on the card: its text box gets
+    // keyboard focus when the full panel opens.
+    @State private var newCaptionID: UUID?
+
+    // How much of the card area a floating panel covers beyond the bottom
+    // inset (which already reserves its own height): the card shrinks by this.
+    private var panelReserve: CGFloat {
+        guard isCoveringControlsOpen, !wand.isActive, keyboardHeight == 0 else { return 0 }
+        return max(0, floatingPanelHeight - bottomInsetHeight)
+    }
 
     private var isEditing: Bool {
         selectedIndex != nil || selectedQRIndex != nil || selectedBurstIndex != nil || selectedGreetingsIndex != nil
@@ -457,12 +145,14 @@ struct TextOverlayStepView: View {
 
     var body: some View {
         GeometryReader { geo in
-            // The canvas frame is sized the same whether or not an editor is
-            // open — the edit panel floats on top of the canvas (and the
-            // "Next" row below) as its own overlay instead of reserving
-            // space for itself, so the frame never resizes out from under a
-            // text overlay's normalized position mid-edit.
-            let frameSize = postcardFrameSize(availableSize: geo.size)
+            // A floating edit panel (caption, Greetings, QR...) lies over the
+            // bottom of the card, so while one is open and the keyboard is
+            // closed the card shrinks to sit fully above it (see
+            // `panelReserve`) — otherwise a portrait card's lower part is
+            // hidden and nothing can be positioned there. With the keyboard
+            // up, the panel rises over the card as before.
+            let frameSize = postcardFrameSize(
+                availableSize: CGSize(width: geo.size.width, height: max(0, geo.size.height - panelReserve)))
             let imgSize   = imageAreaSize(in: frameSize)
 
             Group {
@@ -492,11 +182,19 @@ struct TextOverlayStepView: View {
                     // overlay's normalized position/size (very visible in
                     // portrait, where height is usually the binding
                     // constraint) — then shrinking it back on Done.
-                    Divider()
-                        .opacity(isCoveringControlsOpen ? 0 : 1)
-                    addOverlayButtonsRow(imgSize: lastImgSize)
-                        .opacity(isCoveringControlsOpen ? 0 : 1)
-                        .allowsHitTesting(!isCoveringControlsOpen)
+                    if wand.isActive {
+                        // The emoji wand panel takes the place of the button
+                        // rows (the photo above shrinks to fit); "Next" below
+                        // stays.
+                        Divider()
+                        EmojiWandPanel(draft: draft, wand: wand, onDone: { wand.finish() })
+                    } else {
+                        Divider()
+                            .opacity(isCoveringControlsOpen ? 0 : 1)
+                        addOverlayButtonsRow(imgSize: lastImgSize)
+                            .opacity(isCoveringControlsOpen ? 0 : 1)
+                            .allowsHitTesting(!isCoveringControlsOpen)
+                    }
                     Button {
                         // QR text must be plain text (no links, phone numbers
                         // or email addresses) — see QRTextRules.
@@ -566,6 +264,9 @@ struct TextOverlayStepView: View {
                     .padding(.vertical, 12)
                 }
                 .background(Color(uiColor: .systemBackground))
+                .background(GeometryReader { proxy in
+                    Color.clear.preference(key: BottomInsetHeightKey.self, value: proxy.size.height)
+                })
             }
         }
         // Floats on top of everything above, including the "Next" row in
@@ -579,23 +280,23 @@ struct TextOverlayStepView: View {
             // The Caption / Greetings quick panels are the same floating panel
             // as the full edit panels (identical material, corners, margins,
             // shadow), shown in the same spot.
-            if isEditing {
-                editPanelChrome { editPanel(imgSize: lastImgSize) }
-            } else if showingCaptionSheet {
-                editPanelChrome { captionSheetContent() }
-            } else if showingGreetingsSheet {
-                editPanelChrome { greetingsSheetContent() }
+            Group {
+                if isEditing {
+                    editPanelChrome { editPanel(imgSize: lastImgSize) }
+                }
             }
+            .background(GeometryReader { proxy in
+                Color.clear.preference(key: FloatingPanelHeightKey.self, value: proxy.size.height)
+            })
         }
-        .onChange(of: showingCaptionSheet) { was, now in
-            if was && !now { finishCaptionSheet() }
-        }
-        .onChange(of: showingGreetingsSheet) { was, now in
-            if was && !now { finishGreetingsPreview() }
-        }
+        // These two sit OUTSIDE the inset and overlay above, so their heights
+        // (set inside those) reach them.
+        .onPreferenceChange(FloatingPanelHeightKey.self) { floatingPanelHeight = $0 }
+        .onPreferenceChange(BottomInsetHeightKey.self) { bottomInsetHeight = $0 }
+        .onChange(of: isCoveringControlsOpen) { _, open in editorHook.isOpen = open }
+        .onChange(of: editorHook.saveRequest) { _, _ in saveOpenEditor() }
+        .onDisappear { editorHook.isOpen = false }
         .animation(.easeInOut(duration: 0.2), value: isEditing)
-        .animation(.easeInOut(duration: 0.2), value: showingCaptionSheet)
-        .animation(.easeInOut(duration: 0.2), value: showingGreetingsSheet)
         .animation(.easeOut(duration: 0.25), value: keyboardHeight)
         .onAppear {
             updateCachedFilteredImage()
@@ -612,10 +313,12 @@ struct TextOverlayStepView: View {
             // Also re-clamps to the safe zone — covers drafts saved before
             // this constraint existed, or with a Greetings badge added/
             // repositioned since the photo was last adjusted.
-            clampPhotoToSafeZone(imgSize: lastImgSize)
+            clampScaleToMosaicLimit(imgSize: lastImgSize)
             rerenderComposedImage()
         }
         .onChange(of: draft.filter) { _, _ in updateCachedFilteredImage() }
+        // Leaving the step (e.g. Next while the emoji panel is open) closes the wand.
+        .onDisappear { wand.finish() }
         .onReceive(draft.$image) { newImage in
             // @Published's publisher fires from willSet — draft.image itself
             // hasn't been updated to the new value yet at this point, so use
@@ -635,6 +338,9 @@ struct TextOverlayStepView: View {
         // is why it separately tracks `keyboardHeight` instead of relying on
         // this modifier for that.
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        // One hide-keyboard button for every panel on this step (Caption and
+        // Greetings, quick and full); panels stay open.
+        .keyboardDismissButton()
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
             if let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
                 keyboardHeight = frame.height
@@ -657,7 +363,7 @@ struct TextOverlayStepView: View {
     // True while anything is open over the bottom of the screen: the edit panel
     // (caption / Greetings / QR / burst) or one of the quick-add sheets.
     private var isCoveringControlsOpen: Bool {
-        isEditing || showingCaptionSheet || showingGreetingsSheet
+        isEditing || wand.isActive
     }
 
     @ViewBuilder
@@ -700,62 +406,33 @@ struct TextOverlayStepView: View {
                     (draft.border == .whiteBorder || draft.border == .decorative) ? Color.white : Color.black
 
                     ZStack {
-                        if let img = cachedFilteredImage {
-                            // Back layer: same photo, floored at "just
-                            // covers the canvas" — zooms in together with
-                            // the front layer past that floor, but never
-                            // lets it zoom out below full coverage.
-                            // Guarantees every corner (e.g. the top-left,
-                            // under a tilted Greetings badge) always shows
-                            // real photo content instead of the plain
-                            // background color, no matter how the front
-                            // layer is panned/zoomed. X position is locked
-                            // to the front layer's own horizontal pan (moves
-                            // in unison) so wherever the back layer peeks
-                            // through, it's horizontally aligned with the
-                            // front layer's content rather than showing a
-                            // different part of the photo — Y stays fixed/
-                            // centered regardless of vertical pan, since
-                            // that's what guarantees top/bottom coverage
-                            // under the banner. Matches PostcardDraft.
-                            // rendered(at:)'s baked output.
-                            Image(uiImage: img)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: imgSize.width, height: imgSize.height)
-                                .scaleEffect(max(1.0, draft.imageScale * gestureScale))
-                                .offset(x: draft.imageOffset.width * imgSize.width + gestureDrag.width, y: 0)
-                                .clipped()
-                                .allowsHitTesting(false)
-                        }
-
-                        if draft.photoMirrorEnabled, let img = cachedFilteredImage, let imageSize = draft.image?.size,
+                        // Mosaic: wherever the photo doesn't cover the canvas
+                        // (panned off an edge, or shrunk below the canvas),
+                        // mirrored copies of it fill the gap — each neighbor
+                        // a reflection of the one next to it. Same tile
+                        // positions as PostcardDraft.rendered(at:)'s baked
+                        // output (shared PhotoMosaic.tiles).
+                        if let img = cachedFilteredImage, let imageSize = draft.image?.size,
                            imageSize.width > 0, imageSize.height > 0, imgSize.width > 0, imgSize.height > 0 {
-                            // Mirror layer (user-toggleable): a vertically-flipped duplicate of
-                            // the front layer's own content, anchored so its
-                            // bottom edge touches the front layer's actual
-                            // top edge — continues the photo as a seamless
-                            // reflection into the gap above, instead of the
-                            // back layer's independently-cropped (different
-                            // part of the photo) view. Same scale/X-offset
-                            // as the front layer, so it lines up exactly at
-                            // the seam; only the flip and Y position differ.
-                            // The back layer above still shows through
-                            // beyond the mirror's own extent (a real edge
-                            // case only, in extreme zoom-out).
                             let fillScale = max(imgSize.width / imageSize.width, imgSize.height / imageSize.height)
-                            let totalScale = fillScale * draft.imageScale * gestureScale
-                            let scaledHeight = imageSize.height * totalScale
-                            let frontOffsetY = draft.imageOffset.height * imgSize.height + gestureDrag.height
-                            let offsetX = draft.imageOffset.width * imgSize.width + gestureDrag.width
-                            Image(uiImage: img)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: imgSize.width, height: imgSize.height)
-                                .scaleEffect(x: draft.imageScale * gestureScale, y: -(draft.imageScale * gestureScale))
-                                .offset(x: offsetX, y: frontOffsetY - scaledHeight)
-                                .clipped()
-                                .allowsHitTesting(false)
+                            let tileW = imageSize.width * fillScale * liveImageScale(imgSize: imgSize)
+                            let tileH = imageSize.height * fillScale * liveImageScale(imgSize: imgSize)
+                            let photoRect = CGRect(
+                                x: (imgSize.width - tileW) / 2 + draft.imageOffset.width * imgSize.width + gestureDrag.width,
+                                y: (imgSize.height - tileH) / 2 + draft.imageOffset.height * imgSize.height + gestureDrag.height,
+                                width: tileW, height: tileH)
+                            ZStack {
+                                ForEach(PhotoMosaic.tiles(canvas: imgSize, drawRect: photoRect).filter { !$0.isOrigin }) { tile in
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .frame(width: tile.rect.width, height: tile.rect.height)
+                                        .scaleEffect(x: tile.flipX ? -1 : 1, y: tile.flipY ? -1 : 1)
+                                        .position(x: tile.rect.midX, y: tile.rect.midY)
+                                }
+                            }
+                            .frame(width: imgSize.width, height: imgSize.height)
+                            .clipped()
+                            .allowsHitTesting(false)
                         }
 
                         // Directly in front of the back photo layer — if a
@@ -781,7 +458,7 @@ struct TextOverlayStepView: View {
                                 .resizable()
                                 .scaledToFill()
                                 .frame(width: imgSize.width, height: imgSize.height)
-                                .scaleEffect(draft.imageScale * gestureScale)
+                                .scaleEffect(liveImageScale(imgSize: imgSize))
                                 .offset(
                                     // draft.imageOffset is stored NORMALIZED
                                     // (fraction of canvas width/height) — see
@@ -836,8 +513,8 @@ struct TextOverlayStepView: View {
                                             // can't leave a gap anywhere
                                             // except behind the Greetings
                                             // banner (if present).
-                                            draft.imageScale = max(0.1, draft.imageScale * value)
-                                            clampPhotoToSafeZone(imgSize: imgSize)
+                                            draft.imageScale = max(mosaicMinScale(imgSize: imgSize), draft.imageScale * value)
+                                            clampScaleToMosaicLimit(imgSize: imgSize)
                                             rerenderComposedImage()
                                         },
                                     DragGesture()
@@ -848,20 +525,35 @@ struct TextOverlayStepView: View {
                                             // draft.imageOffset stays canvas-size-independent.
                                             draft.imageOffset.width += value.translation.width / imgSize.width
                                             draft.imageOffset.height += value.translation.height / imgSize.height
-                                            clampPhotoToSafeZone(imgSize: imgSize)
+                                            clampScaleToMosaicLimit(imgSize: imgSize)
                                             rerenderComposedImage()
                                         }
-                                )
+                                ),
+                                // While any style control is open (caption,
+                                // Greetings, QR, emoji...) the photo's own pinch
+                                // and drag are off, so only that control's
+                                // objects can be edited.
+                                including: isCoveringControlsOpen ? .none : .all
                             )
                             .simultaneousGesture(
                                 TapGesture().onEnded {
                                     selectedIndex = nil; selectedQRIndex = nil; selectedBurstIndex = nil; selectedGreetingsIndex = nil
                                 }
                             )
+                            // Tapping an emoji group (panel closed) opens the
+                            // wand with that group selected.
+                            .simultaneousGesture(
+                                SpatialTapGesture().onEnded { tap in
+                                    guard !isCoveringControlsOpen,
+                                          let group = draft.emojiGroups.reversed().first(where: { $0.hit(at: tap.location, canvas: imgSize) })
+                                    else { return }
+                                    wand.selectedID = group.id
+                                    wand.isActive = true
+                                }
+                            )
 
-                        // Z-order (bottom to top): Greetings, Text, Burst
-                        // (hidden feature), Invisible Ink — so Invisible Ink
-                        // paints highest, Text above Greetings, per user spec.
+                        // Z-order (bottom to top): Greetings, cutout, Emoji, Text,
+                        // Burst (hidden feature), Invisible Ink.
                         ForEach(draft.greetingsOverlays) { overlay in
                             GreetingsCaptionItemView(
                                 overlay: Binding(
@@ -874,15 +566,13 @@ struct TextOverlayStepView: View {
                                 ),
                                 canvasSize: imgSize,
                                 isSelected: selectedGreetingsIndex == draft.greetingsOverlays.firstIndex(where: { $0.id == overlay.id }),
+                                onMovingChanged: { objectMoving = $0 },
                                 onSelect: {
-                                    // Tapping the badge opens the quick sheet in
-                                    // edit mode; its "More options" opens the
-                                    // full panel.
-                                    guard !showingGreetingsSheet, !showingCaptionSheet else { return }
+                                    // Tapping the badge opens its edit panel.
                                     selectedIndex = nil
                                     selectedQRIndex = nil
                                     selectedBurstIndex = nil
-                                    startGreetingsEdit(imgSize: imgSize)
+                                    selectedGreetingsIndex = draft.greetingsOverlays.firstIndex(where: { $0.id == overlay.id })
                                 }
                             )
                         }
@@ -900,7 +590,7 @@ struct TextOverlayStepView: View {
                                 .resizable()
                                 .scaledToFill()
                                 .frame(width: imgSize.width, height: imgSize.height)
-                                .scaleEffect(draft.imageScale * gestureScale)
+                                .scaleEffect(liveImageScale(imgSize: imgSize))
                                 .offset(
                                     x: draft.imageOffset.width * imgSize.width + gestureDrag.width,
                                     y: draft.imageOffset.height * imgSize.height + gestureDrag.height
@@ -908,6 +598,9 @@ struct TextOverlayStepView: View {
                                 .clipped()
                                 .allowsHitTesting(false)
                         }
+
+                        // Emoji sit below captions and Invisible Ink.
+                        EmojiGroupsView(draft: draft, wand: wand, canvasSize: imgSize)
 
                         ForEach(draft.textOverlays) { overlay in
                             TextOverlayItemView(
@@ -921,17 +614,14 @@ struct TextOverlayStepView: View {
                                 ),
                                 canvasSize: imgSize,
                                 printCanvasSize: printCanvasSize,
+                                controlsOpen: isCoveringControlsOpen,
+                                onMovingChanged: { objectMoving = $0 },
                                 onSelect: {
-                                    // Tapping a caption opens the quick sheet in
-                                    // edit mode; its "More options" opens the
-                                    // full panel.
-                                    guard !showingGreetingsSheet, !showingCaptionSheet else { return }
-                                    selectedIndex = nil
+                                    // Tapping a caption opens its full edit panel.
                                     selectedQRIndex = nil
                                     selectedBurstIndex = nil
                                     selectedGreetingsIndex = nil
-                                    captionEditID = overlay.id
-                                    showingCaptionSheet = true
+                                    selectedIndex = draft.textOverlays.firstIndex(where: { $0.id == overlay.id })
                                 }
                             )
                         }
@@ -957,6 +647,16 @@ struct TextOverlayStepView: View {
                             )
                         }
 
+                        // Safe-zone guide: shown only while something is being moved.
+                        Rectangle()
+                            .strokeBorder(Color.white.opacity(0.95), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                            .shadow(color: .black.opacity(0.6), radius: 0.8)
+                            .padding(printCanvasSize.width > 0 ? 150 * imgSize.width / printCanvasSize.width : 0)
+                            .frame(width: imgSize.width, height: imgSize.height)
+                            .opacity(objectMoving ? 1 : 0)
+                            .animation(.easeInOut(duration: 0.15), value: objectMoving)
+                            .allowsHitTesting(false)
+
                         ForEach(draft.qrOverlays) { overlay in
                             QROverlayItemView(
                                 overlay: Binding(
@@ -977,6 +677,11 @@ struct TextOverlayStepView: View {
                                     selectedGreetingsIndex = nil
                                 }
                             )
+                        }
+
+                        // Takes every touch on the canvas while the wand is open.
+                        if wand.isActive {
+                            EmojiWandLayer(draft: draft, wand: wand, canvasSize: imgSize)
                         }
                     }
                     .frame(width: imgSize.width, height: imgSize.height)
@@ -1021,8 +726,14 @@ struct TextOverlayStepView: View {
         VStack(spacing: 4) {
             HStack(spacing: 8) {
                 Button(action: {
-                    pendingCaptionCanvasWidth = imgSize.width
-                    showingCaptionSheet = true
+                    // The caption goes on the card first, then the full panel
+                    // edits it live (trash removes it).
+                    let id = addTextOverlay(canvasWidth: imgSize.width, text: "", style: .none, colors: CaptionColorPreset.all[0])
+                    newCaptionID = id
+                    selectedQRIndex = nil
+                    selectedBurstIndex = nil
+                    selectedGreetingsIndex = nil
+                    selectedIndex = draft.textOverlays.firstIndex(where: { $0.id == id })
                 }) {
                     Label("Caption", systemImage: firstAvailableSymbol("text.bubble.badge.sparkles", "ellipsis.message"))
                         .font(.system(size: 17, weight: .semibold))
@@ -1033,10 +744,10 @@ struct TextOverlayStepView: View {
                 }
                 Button(action: {
                     if draft.greetingsOverlays.isEmpty {
-                        startGreetingsPreview(imgSize: imgSize)
+                        addDefaultGreetings(imgSize: imgSize)
                     } else {
                         // Only one badge per card — edit the existing one.
-                        startGreetingsEdit(imgSize: imgSize)
+                        addGreetingsOverlay(imgSize: imgSize)
                     }
                 }) {
                     Label("Greetings", systemImage: firstAvailableSymbol("rectangle.badge.sparkles", "text.rectangle"))
@@ -1056,22 +767,39 @@ struct TextOverlayStepView: View {
                 //         .cornerRadius(10)
                 // }
             }
-            Button(action: {
-                if draft.qrOverlays.isEmpty {
-                    addQROverlay()
-                } else {
-                    selectedQRIndex = 0
+            HStack(spacing: 8) {
+                Button(action: {
                     selectedIndex = nil
+                    selectedQRIndex = nil
                     selectedBurstIndex = nil
                     selectedGreetingsIndex = nil
+                    wand.selectedID = nil
+                    wand.isActive = true
+                }) {
+                    Label("Emoji", systemImage: firstAvailableSymbol("face.smiling", "smiley"))
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .foregroundColor(.primary)
+                        .themedSurface(appSettings.uiTheme, cornerRadius: 999)
                 }
-            }) {
-                Label("Invisible Ink", systemImage: "eye.slash")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .foregroundColor(.primary)
-                    .themedSurface(appSettings.uiTheme, cornerRadius: 999)
+                Button(action: {
+                    if draft.qrOverlays.isEmpty {
+                        addQROverlay()
+                    } else {
+                        selectedQRIndex = 0
+                        selectedIndex = nil
+                        selectedBurstIndex = nil
+                        selectedGreetingsIndex = nil
+                    }
+                }) {
+                    Label("Invisible Ink", systemImage: "eye.slash")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .foregroundColor(.primary)
+                        .themedSurface(appSettings.uiTheme, cornerRadius: 999)
+                }
             }
         }
         .padding(.horizontal)
@@ -1154,48 +882,23 @@ struct TextOverlayStepView: View {
         }
     }
 
-    // Guarantees the front photo layer never leaves a gap anywhere except
-    // behind the Greetings banner (if present) — full width always, full
-    // height from canvas bottom up to either the canvas top (no banner) or
-    // the banner's own bottom edge (see GreetingsOverlay.safeZoneTopFraction).
-    // Raises imageScale to the minimum needed, then clamps imageOffset so
-    // the resulting draw rect actually covers that safe zone. Called at the
-    // end of every pinch/drag gesture, whenever a Greetings badge is added
-    // (which can shrink the safe zone under an already-positioned photo),
-    // and on appear (for drafts saved before this constraint existed).
-    private func clampPhotoToSafeZone(imgSize: CGSize) {
-        guard let imageSize = draft.image?.size,
-              imageSize.width > 0, imageSize.height > 0,
-              imgSize.width > 0, imgSize.height > 0
-        else { return }
+    // Photo mosaic: the photo can be panned and shrunk freely (mirrored copies
+    // fill whatever it doesn't cover); the only limit is how small it can get
+    // before more than PhotoMosaic.maxTiles tiles would show.
+    private func mosaicMinScale(imgSize: CGSize) -> CGFloat {
+        guard let imageSize = draft.image?.size else { return 1 }
+        return PhotoMosaic.minImageScale(canvas: imgSize, imageSize: imageSize)
+    }
 
-        let isLandscape = draft.orientation == .landscape
-        let safeTopFraction = GreetingsOverlay.safeZoneTopFraction(for: draft.greetingsOverlays, isLandscape: isLandscape)
-        let safeTopY = safeTopFraction * imgSize.height
-        let requiredHeight = imgSize.height - safeTopY
+    // Scale to draw with right now, including a pinch in progress, never below
+    // the mosaic limit.
+    private func liveImageScale(imgSize: CGSize) -> CGFloat {
+        max(mosaicMinScale(imgSize: imgSize), draft.imageScale * gestureScale)
+    }
 
-        let fillScale = max(imgSize.width / imageSize.width, imgSize.height / imageSize.height)
-        let minTotalScale = max(imgSize.width / imageSize.width, requiredHeight / imageSize.height)
-        let minImageScale = minTotalScale / fillScale
-        if draft.imageScale < minImageScale {
-            draft.imageScale = minImageScale
-        }
-
-        let totalScale = fillScale * draft.imageScale
-        let scaledWidth = imageSize.width * totalScale
-        let scaledHeight = imageSize.height * totalScale
-
-        var originX = (imgSize.width - scaledWidth) / 2 + draft.imageOffset.width * imgSize.width
-        var originY = (imgSize.height - scaledHeight) / 2 + draft.imageOffset.height * imgSize.height
-
-        // Left/right: always full canvas width, regardless of the banner.
-        originX = min(0, max(imgSize.width - scaledWidth, originX))
-        // Top/bottom: full canvas bottom up to the safe zone's top edge —
-        // gaps are only tolerated above that line (behind the banner).
-        originY = min(safeTopY, max(imgSize.height - scaledHeight, originY))
-
-        draft.imageOffset.width  = (originX - (imgSize.width - scaledWidth) / 2) / imgSize.width
-        draft.imageOffset.height = (originY - (imgSize.height - scaledHeight) / 2) / imgSize.height
+    private func clampScaleToMosaicLimit(imgSize: CGSize) {
+        let minScale = mosaicMinScale(imgSize: imgSize)
+        if draft.imageScale < minScale { draft.imageScale = minScale }
     }
 
     private func updateCachedFilteredImage(_ overrideImage: UIImage? = nil) {
@@ -1212,8 +915,9 @@ struct TextOverlayStepView: View {
                     set: { if draft.textOverlays.indices.contains(idx) { draft.textOverlays[idx] = $0 } }
                 ),
                 canvasSize: imgSize,
-                onDelete: { draft.textOverlays.remove(at: idx); selectedIndex = nil },
-                onDone: { selectedIndex = nil }
+                focusOnAppear: draft.textOverlays[idx].id == newCaptionID,
+                onDelete: { draft.textOverlays.remove(at: idx); selectedIndex = nil; newCaptionID = nil },
+                onDone: { selectedIndex = nil; newCaptionID = nil }
             )
         } else if let idx = selectedQRIndex, draft.qrOverlays.indices.contains(idx) {
             QROverlayEditPanel(
@@ -1241,12 +945,23 @@ struct TextOverlayStepView: View {
                     get: { draft.greetingsOverlays.indices.contains(idx) ? draft.greetingsOverlays[idx] : GreetingsOverlay() },
                     set: { if draft.greetingsOverlays.indices.contains(idx) { draft.greetingsOverlays[idx] = $0 } }
                 ),
-                photoMirrorEnabled: $draft.photoMirrorEnabled,
+                isLandscape: draft.orientation == .landscape,
                 isSubjectCutoutActive: draft.subjectCutoutImage != nil,
                 isGeneratingSubjectCutout: isGeneratingSubjectCutout,
                 onToggleSubjectCutout: { toggleSubjectCutout() },
-                onDelete: { draft.greetingsOverlays.remove(at: idx); selectedGreetingsIndex = nil },
-                onDone: { selectedGreetingsIndex = nil }
+                onDelete: {
+                    draft.greetingsOverlays.remove(at: idx)
+                    selectedGreetingsIndex = nil
+                    // Deleting a badge that was just added also takes back the
+                    // subject cutout that adding it started.
+                    if greetingsStartedCutout {
+                        draft.subjectCutoutImage = nil
+                        draft.subjectCutoutComposedImage = nil
+                        greetingsStartedCutout = false
+                        rerenderComposedImage()
+                    }
+                },
+                onDone: { selectedGreetingsIndex = nil; greetingsStartedCutout = false }
             )
         }
     }
@@ -1276,66 +991,13 @@ struct TextOverlayStepView: View {
         return overlay.id
     }
 
-    // MARK: Caption quick sheet (new + edit)
-
-    @ViewBuilder
-    private func captionSheetContent() -> some View {
-        if let id = captionEditID {
-            // (If the caption was just deleted, render nothing while the sheet
-            // finishes dismissing rather than flashing the "new" layout.)
-            if let o = draft.textOverlays.first(where: { $0.id == id }) {
-                CaptionQuickAddSheet(
-                    edit: CaptionEditActions(
-                        setText: { t in
-                            guard let i = draft.textOverlays.firstIndex(where: { $0.id == id }) else { return }
-                            draft.textOverlays[i].text = t
-                            if draft.textOverlays[i].widthAutoFit { draft.textOverlays[i].autoFitWidth() }
-                        },
-                        setStyle: { st in
-                            guard let i = draft.textOverlays.firstIndex(where: { $0.id == id }) else { return }
-                            draft.textOverlays[i].bgStyle = st
-                        },
-                        setColors: { c in
-                            guard let i = draft.textOverlays.firstIndex(where: { $0.id == id }) else { return }
-                            draft.textOverlays[i].textColor = c.font
-                            draft.textOverlays[i].bgColor = c.background
-                            draft.textOverlays[i].borderEnabled = c.border
-                            draft.textOverlays[i].borderUsesFontColor = c.borderUsesFontColor
-                        },
-                        delete: { draft.textOverlays.removeAll { $0.id == id } }
-                    ),
-                    initialText: o.text,
-                    initialStyle: o.bgStyle,
-                    initialColors: CaptionColorPreset.matching(font: o.textColor, background: o.bgColor),
-                    onAdd: { _, _, _ in },
-                    onMore: { _, _, _ in pendingFullCaptionID = id },
-                    onClose: { showingCaptionSheet = false }
-                )
-            }
-        } else {
-            CaptionQuickAddSheet(
-                onAdd: { text, style, colors in
-                    addTextOverlay(canvasWidth: pendingCaptionCanvasWidth, text: text, style: style, colors: colors)
-                },
-                onMore: { text, style, colors in
-                    pendingFullCaptionID = addTextOverlay(canvasWidth: pendingCaptionCanvasWidth, text: text, style: style, colors: colors)
-                },
-                onClose: { showingCaptionSheet = false }
-            )
-        }
-    }
-
-    // Runs when the caption sheet has closed: if "More options" was pressed,
-    // select that caption so the full panel comes up.
-    private func finishCaptionSheet() {
-        captionEditID = nil
-        guard let id = pendingFullCaptionID else { return }
-        pendingFullCaptionID = nil
-        guard let i = draft.textOverlays.firstIndex(where: { $0.id == id }) else { return }
-        selectedIndex = i
-        selectedQRIndex = nil
-        selectedBurstIndex = nil
-        selectedGreetingsIndex = nil
+    // Same as pressing Save in whichever object editor is open.
+    private func saveOpenEditor() {
+        if selectedIndex != nil { selectedIndex = nil; newCaptionID = nil }
+        if selectedQRIndex != nil { selectedQRIndex = nil }
+        if selectedBurstIndex != nil { selectedBurstIndex = nil }
+        if selectedGreetingsIndex != nil { selectedGreetingsIndex = nil; greetingsStartedCutout = false }
+        if wand.isActive { wand.finish() }
     }
 
     private func addBurstOverlay(canvasHeight: CGFloat) {
@@ -1349,8 +1011,7 @@ struct TextOverlayStepView: View {
     // Only one Greetings badge is allowed per card — if one already exists,
     // tapping the control edits it instead of creating a second.
     // Existing badge: just selects it (opens the full panel). (A card has at
-    // most one badge; a NEW one is created through the quick-add sheet — see
-    // startGreetingsPreview.)
+    // most one badge; a NEW one is created by addDefaultGreetings.)
     private func addGreetingsOverlay(imgSize: CGSize) {
         if draft.greetingsOverlays.isEmpty {
             var overlay = GreetingsOverlay()
@@ -1358,7 +1019,7 @@ struct TextOverlayStepView: View {
             draft.greetingsOverlays.append(overlay)
             // A new banner can shrink the safe zone under an
             // already-positioned photo — re-clamp immediately.
-            clampPhotoToSafeZone(imgSize: imgSize)
+            clampScaleToMosaicLimit(imgSize: imgSize)
             rerenderComposedImage()
         }
         selectedGreetingsIndex = 0
@@ -1367,32 +1028,23 @@ struct TextOverlayStepView: View {
         selectedBurstIndex = nil
     }
 
-    // MARK: Greetings quick-add (live on the card)
+    // MARK: Greetings (live on the card; the full edit panel is the only UI)
 
     private static let greetingsDefaultIntro = "greetings from"
     private static let greetingsDefaultMarquee = "CardDrop"
 
     // Greetings tapped with no badge yet: put the DEFAULT badge on the card
-    // right away (yellow script, blue band, halo on, Tilt, "greetings from" /
-    // "CardDrop"), start "Put subject in front", then open the sheet — which
-    // edits that badge live. The photo's scale/offset are remembered so a
-    // cancel can put them back (adding the badge may re-clamp the photo).
-    private func startGreetingsPreview(imgSize: CGSize) {
-        pendingGreetingsImgSize = imgSize
-        greetingsAddConfirmed = false
-        greetingsRestoreScale = draft.imageScale
-        greetingsRestoreOffset = draft.imageOffset
-
+    // right away (yellow script, halo on, Tilt, "greetings from" /
+    // "CardDrop"), start "Put subject in front", and open the edit panel,
+    // which edits that badge live.
+    private func addDefaultGreetings(imgSize: CGSize) {
         var overlay = GreetingsOverlay()
         overlay.word = Self.greetingsDefaultMarquee
         overlay.scriptText = Self.greetingsDefaultIntro
         overlay.fixedPosition = .left
         overlay.scriptColorChoice = .yellow
-        overlay.badgeColorChoice = .blue
         overlay.haloEnabled = true
-        greetingsPreviewID = overlay.id
         draft.greetingsOverlays.append(overlay)
-        clampPhotoToSafeZone(imgSize: imgSize)
         rerenderComposedImage()
 
         greetingsStartedCutout = false
@@ -1400,104 +1052,10 @@ struct TextOverlayStepView: View {
             greetingsStartedCutout = true
             toggleSubjectCutout()
         }
-        showingGreetingsSheet = true
-    }
-
-    // The sheet for the badge: NEW (preview already on the card, kept on Save)
-    // or EDIT of the existing badge (live; trash deletes).
-    @ViewBuilder
-    private func greetingsSheetContent() -> some View {
-        if greetingsEditing {
-            if let o = draft.greetingsOverlays.first(where: { $0.id == greetingsPreviewID }) {
-                GreetingsQuickAddSheet(
-                    initialIntro: o.scriptText,
-                    initialMarquee: o.word,
-                    initialPosition: o.fixedPosition,
-                    initialColor: o.badgeColorChoice,
-                    onChange: { intro, marquee, position, color in
-                        updateGreetingsPreview(intro: intro, marquee: marquee, position: position, color: color)
-                    },
-                    onAdd: { },
-                    onDelete: { greetingsDeleteRequested = true },
-                    onMore: { greetingsOpenFullPanel = true },
-                    onClose: { showingGreetingsSheet = false }
-                )
-            }
-        } else {
-            GreetingsQuickAddSheet(
-                initialIntro: Self.greetingsDefaultIntro,
-                initialMarquee: Self.greetingsDefaultMarquee,
-                initialPosition: .left,
-                initialColor: .blue,
-                onChange: { intro, marquee, position, color in
-                    updateGreetingsPreview(intro: intro, marquee: marquee, position: position, color: color)
-                },
-                onAdd: { greetingsAddConfirmed = true },
-                onMore: { greetingsAddConfirmed = true; greetingsOpenFullPanel = true },
-                onClose: { showingGreetingsSheet = false }
-            )
-        }
-    }
-
-    // Existing badge tapped (on the card or via the Greetings button): open the
-    // sheet editing it live. Changes are kept however the sheet closes.
-    private func startGreetingsEdit(imgSize: CGSize) {
-        guard let overlay = draft.greetingsOverlays.first else { return }
-        pendingGreetingsImgSize = imgSize
-        greetingsEditing = true
-        greetingsAddConfirmed = true
-        greetingsOpenFullPanel = false
-        greetingsDeleteRequested = false
-        greetingsPreviewID = overlay.id
-        showingGreetingsSheet = true
-    }
-
-    // Each edit in the sheet updates the badge on the card.
-    private func updateGreetingsPreview(intro: String, marquee: String, position: GreetingsFixedPosition, color: GreetingsBadgeColor) {
-        guard let id = greetingsPreviewID,
-              let i = draft.greetingsOverlays.firstIndex(where: { $0.id == id }) else { return }
-        draft.greetingsOverlays[i].scriptText = intro
-        draft.greetingsOverlays[i].word = marquee
-        draft.greetingsOverlays[i].fixedPosition = position
-        draft.greetingsOverlays[i].badgeColorChoice = color
-    }
-
-    // Runs whenever the sheet closes. Save → keep the badge (re-clamp the photo
-    // for its final text/position, panel stays closed). trash →
-    // remove the badge and put the photo and cutout back as they were.
-    private func finishGreetingsPreview() {
-        defer {
-            greetingsPreviewID = nil
-            greetingsEditing = false
-            if greetingsOpenFullPanel, !draft.greetingsOverlays.isEmpty {
-                selectedGreetingsIndex = 0
-                selectedIndex = nil
-                selectedQRIndex = nil
-                selectedBurstIndex = nil
-            }
-            greetingsOpenFullPanel = false
-            greetingsDeleteRequested = false
-        }
-        guard let id = greetingsPreviewID else { return }
-        if greetingsDeleteRequested {
-            // Same as the full panel's Delete.
-            draft.greetingsOverlays.removeAll { $0.id == id }
-            return
-        }
-        if greetingsAddConfirmed {
-            clampPhotoToSafeZone(imgSize: pendingGreetingsImgSize)
-            rerenderComposedImage()
-            if draft.subjectCutoutImage != nil { rerenderSubjectCutoutComposedImage() }
-        } else {
-            draft.greetingsOverlays.removeAll { $0.id == id }
-            draft.imageScale = greetingsRestoreScale
-            draft.imageOffset = greetingsRestoreOffset
-            if greetingsStartedCutout {
-                draft.subjectCutoutImage = nil
-                draft.subjectCutoutComposedImage = nil
-            }
-            rerenderComposedImage()
-        }
+        selectedGreetingsIndex = 0
+        selectedIndex = nil
+        selectedQRIndex = nil
+        selectedBurstIndex = nil
     }
 
     private func addQROverlay() {
@@ -1552,7 +1110,11 @@ struct TextOverlayStepView: View {
             // though it doesn't share landscape's width constraint. Boost it
             // 1/3 for portrait specifically so it isn't left needlessly
             // smaller than it has room to be.
-            let portraitMaxHeight = maxHeight * 4.0 / 3.0
+            // On a wide, tall screen (iPad) the width limit is far larger, so
+            // the boost alone made the card taller than the space it has and
+            // cut off its bottom; never exceed the available height less the
+            // "Pinch to zoom" row.
+            let portraitMaxHeight = min(maxHeight * 4.0 / 3.0, availableSize.height - 50)
             let h = min(portraitMaxHeight, maxWidth / ratio)
             return CGSize(width: h * ratio, height: h)
         }
@@ -1567,6 +1129,10 @@ struct TextOverlayItemView: View {
     // The border-inset print-resolution canvas size for the current
     // orientation/border (see TextOverlayStepView.printCanvasSize).
     let printCanvasSize: CGSize
+    // True while any editing UI (caption sheet/panel etc.) is open. When it
+    // closes, a caption that was resized into the safe zone snaps back inside.
+    var controlsOpen: Bool = false
+    var onMovingChanged: (Bool) -> Void = { _ in }
     let onSelect: () -> Void
 
     @GestureState private var liveDragPosition: CGPoint? = nil
@@ -1584,12 +1150,13 @@ struct TextOverlayItemView: View {
     }
 
     // The front print canvas is always baked at a fixed 300 DPI (see
-    // CardRenderer.frontLongSideBleed / frontShortSideBleed), so 3/8" is a
+    // CardRenderer.frontLongSideBleed / frontShortSideBleed), so 1/2" from the
+    // bleed edge (1/4" inside the 1/4"-from-bleed safe zone) is a
     // constant number of print-canvas points regardless of orientation or
     // border style; converting through displayScale lands it in editor
     // points without needing to know the physical card size here.
     private var safeInset: CGFloat {
-        (0.375 * 300) * displayScale
+        (0.5 * 300) * displayScale
     }
 
     // The bubble's true footprint (box/speech/thought background + padding,
@@ -1603,7 +1170,12 @@ struct TextOverlayItemView: View {
     // point) stayed inside.
     private var containerSize: CGSize {
         let boxWidth = overlay.normalizedWidth * printCanvasSize.width
-        let scaledFontSize = min(overlay.fontSize, 48) * fontScale
+        // Arced caption: its bent footprint, not the straight text box.
+        if let arcLayout = overlay.arcLayout(boxWidth: boxWidth, scale: fontScale,
+                                             haloMargin: overlay.arcHaloMargin(scale: fontScale)) {
+            return arcLayout.size
+        }
+        let scaledFontSize = min(overlay.fontSize, 60) * fontScale
         let uiFont = UIFont(name: overlay.resolvedFontName, size: scaledFontSize)
             ?? UIFont.systemFont(ofSize: scaledFontSize)
 
@@ -1611,8 +1183,9 @@ struct TextOverlayItemView: View {
         let basePadV: CGFloat
         switch overlay.bgStyle {
         case .thought:      basePadH = 2 * fontScale;  basePadV = 2 * fontScale
-        case .box, .speech, .rectangle: basePadH = 12 * fontScale; basePadV = 12 * fontScale
-        case .none:         basePadH = 5 * fontScale;  basePadV = 4 * fontScale
+        case .box:          basePadH = 18 * fontScale; basePadV = 12 * fontScale
+        case .speech, .rectangle: basePadH = 12 * fontScale; basePadV = 12 * fontScale
+        case .none:         basePadH = 5 * fontScale + overlay.glyphOverhang(scale: fontScale); basePadV = 4 * fontScale + overlay.glyphOverhang(scale: fontScale) * 0.75
         }
         let cloudExtra: CGFloat = (overlay.bgStyle == .thought ? 2 : 0) * fontScale
         let tailHeight = overlay.tailReserve(boxWidth: boxWidth, scale: fontScale)
@@ -1635,7 +1208,7 @@ struct TextOverlayItemView: View {
 
     // Hard-stops `proposed` (an absolute center point in canvasSize's
     // coordinate space) so the bubble's true, rotated edge never crosses the
-    // 3/8" safe boundary. Called live on every drag frame, not just on
+    // 1/4" safe boundary. Called live on every drag frame, not just on
     // release, so the object physically can't be dragged past the line.
     private func clamped(_ proposed: CGPoint) -> CGPoint {
         guard canvasSize.width > 0, canvasSize.height > 0 else { return proposed }
@@ -1675,6 +1248,9 @@ struct TextOverlayItemView: View {
             scale: fontScale,
             boxWidth: overlay.normalizedWidth * printCanvasSize.width
         )
+        // The whole bubble area takes touches, even with a clear fill and no
+        // text (otherwise a transparent empty bubble can't be grabbed again).
+        .contentShape(Rectangle())
         .scaleEffect(displayScale)
         .rotationEffect(Angle(degrees: overlay.rotation))
         .position(x: displayPosition.x, y: displayPosition.y)
@@ -1701,6 +1277,18 @@ struct TextOverlayItemView: View {
                 }
         )
         .onTapGesture { onSelect() }
+        .onChange(of: liveDragPosition != nil) { _, moving in onMovingChanged(moving) }
+        .onChange(of: controlsOpen) { wasOpen, isOpen in
+            guard wasOpen, !isOpen, canvasSize.width > 0, canvasSize.height > 0 else { return }
+            let current = CGPoint(x: overlay.normalizedPosition.x * canvasSize.width,
+                                  y: overlay.normalizedPosition.y * canvasSize.height)
+            let snapped = clamped(current)
+            guard abs(snapped.x - current.x) > 0.5 || abs(snapped.y - current.y) > 0.5 else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                overlay.normalizedPosition = CGPoint(x: snapped.x / canvasSize.width,
+                                                     y: snapped.y / canvasSize.height)
+            }
+        }
     }
 }
 
@@ -1709,6 +1297,7 @@ struct TextOverlayItemView: View {
 struct TextOverlayEditPanel: View {
     @Binding var overlay: TextOverlay
     let canvasSize: CGSize
+    var focusOnAppear: Bool = false
     var onDelete: () -> Void
     var onDone: () -> Void
 
@@ -1721,6 +1310,22 @@ struct TextOverlayEditPanel: View {
         guard canvasSize.width > 0 else { return 0.1...0.92 }
         let minFraction = min(0.92, Double(80 / canvasSize.width))
         return minFraction...0.92
+    }
+
+    // The container style icons (None / bubbles / boxes), shared by both
+    // layouts of the icons row.
+    @ViewBuilder
+    private var containerStyleButtons: some View {
+        ForEach(TextBgStyle.displayOrder, id: \.self) { style in
+            Button(action: { overlay.bgStyle = style }) {
+                Image(systemName: style.systemImage)
+                    .font(.system(size: 15))
+                    .frame(width: 34, height: 30)
+                    .background(overlay.bgStyle == style ? Color.accentColor : Color(.secondarySystemBackground))
+                    .foregroundColor(overlay.bgStyle == style ? .white : .primary)
+                    .cornerRadius(999)
+            }
+        }
     }
 
     var body: some View {
@@ -1737,17 +1342,10 @@ struct TextOverlayEditPanel: View {
                         .allowsHitTesting(false)
                 }
                 TextEditor(text: $overlay.text)
-                    .frame(minHeight: 34, maxHeight: 40)
+                    .lineSpacing(-4)                        // tighter lines so three fit (a guess: negative spacing)
+                    .frame(minHeight: 96, maxHeight: 96)    // three lines (hard line breaks are allowed)
                     .scrollContentBackground(.hidden)
                     .focused($textFocused)
-                    .toolbar {
-                        ToolbarItemGroup(placement: .keyboard) {
-                            Spacer()
-                            Button("Done") { textFocused = false }
-                                .buttonStyle(.borderedProminent)
-                                .tint(Color.brandBlue)
-                        }
-                    }
                     .onKeyPress(.tab) { .handled }
                     .onChange(of: overlay.text) { _, new in
                         if new.count > charLimit { overlay.text = String(new.prefix(charLimit)) }
@@ -1784,14 +1382,14 @@ struct TextOverlayEditPanel: View {
 
             // Row 3: text color, Size slider, Bold, Italic
             HStack(spacing: 10) {
-                ColorPicker("", selection: $overlay.textColor).labelsHidden()
+                SwatchColorPicker(selection: $overlay.textColor)
                 Text("Size").font(.caption).foregroundColor(.secondary)
                 Slider(
                     value: Binding(
                         get: { Double(overlay.fontSize) },
                         set: { overlay.fontSize = CGFloat($0) }
                     ),
-                    in: 16...48, step: 1
+                    in: 16...60, step: 1
                 )
                 Text("\(Int(overlay.fontSize))")
                     .font(.caption).foregroundColor(.secondary).frame(width: 26)
@@ -1811,13 +1409,35 @@ struct TextOverlayEditPanel: View {
                         .foregroundColor(overlay.isItalic ? .white : .primary)
                         .cornerRadius(999)
                 }
+                if overlay.bgStyle == .none {
+                    // Roundabout: black -> white -> off. The dot shows the halo
+                    // color; grey with no dot is off.
+                    Button(action: { overlay.cycleHalo() }) {
+                        HStack(spacing: 5) {
+                            Text("Halo")
+                            if overlay.haloEnabled {
+                                Circle()
+                                    .fill(overlay.haloColor)
+                                    .frame(width: 10, height: 10)
+                                    .overlay(Circle().stroke(Color.gray.opacity(0.7), lineWidth: 1))
+                            }
+                        }
+                    }
+                        .font(.system(size: 13, weight: .semibold))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 16)
+                        .frame(height: 30)
+                        .background(overlay.haloEnabled ? Color.accentColor : Color(.secondarySystemBackground))
+                        .foregroundColor(overlay.haloEnabled ? .white : .primary)
+                        .cornerRadius(999)
+                }
             }
 
-            // Row: Border (with a container) or Halo (Float only) — never both.
-            // The halo is a plain on/off; its color is automatic (see
+            // Row: Border (with a container only). Halo (Float only) now sits
+            // after Italic in the Size row; its color is automatic (see
             // TextOverlay.haloColor).
-            HStack(spacing: 8) {
-                if overlay.bgStyle != .none {
+            if overlay.bgStyle != .none {
+                HStack(spacing: 8) {
                     // Segmented control (same one as the Write step's phrase
                     // filter): Black / Off / Match (border matches the font
                     // color) — maps onto borderEnabled + borderUsesFontColor.
@@ -1843,38 +1463,37 @@ struct TextOverlayEditPanel: View {
                             }
                         )
                     )
-                } else {
-                    Button("Halo") { overlay.haloEnabled.toggle() }
-                        .font(.system(size: 13, weight: .semibold))
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 16)
-                        .frame(height: 30)
-                        .background(overlay.haloEnabled ? Color.accentColor : Color(.secondarySystemBackground))
-                        .foregroundColor(overlay.haloEnabled ? .white : .primary)
-                        .cornerRadius(999)
                 }
             }
 
-            // Row 4: BG controls, color, mirror — all in one scrollable strip
+            // Row 4: BG controls, color, mirror. Float (no container): a plain
+            // row — the icons plus the Rotate slider. With a container: one
+            // scrollable strip (tail buttons make it too wide for a slider).
+            if overlay.bgStyle == .none {
+                HStack(spacing: 8) {
+                    // Invisible placeholder keeps the icons from shifting
+                    // sideways when switching to/from a container.
+                    SwatchColorPicker(selection: $overlay.bgColor)
+                        .opacity(0)
+                        .allowsHitTesting(false)
+                    containerStyleButtons
+                    Text("Rotate").font(.caption).foregroundColor(.secondary)
+                    Slider(
+                        value: Binding(
+                            get: { overlay.rotation },
+                            set: { overlay.rotation = $0 }
+                        ),
+                        in: -180...180
+                    )
+                }
+                .padding(.horizontal, 2)
+            } else {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    // Background color first, before the container icons. Kept in
-                    // the layout (just invisible) for Float so the icons don't
-                    // shift sideways when switching to/from it.
-                    ColorPicker("", selection: $overlay.bgColor).labelsHidden()
-                        .opacity(overlay.bgStyle == .none ? 0 : 1)
-                        .allowsHitTesting(overlay.bgStyle != .none)
+                    // Background color first, before the container icons.
+                    SwatchColorPicker(selection: $overlay.bgColor)
 
-                    ForEach(TextBgStyle.displayOrder, id: \.self) { style in
-                        Button(action: { overlay.bgStyle = style }) {
-                            Image(systemName: style.systemImage)
-                                .font(.system(size: 15))
-                                .frame(width: 34, height: 30)
-                                .background(overlay.bgStyle == style ? Color.accentColor : Color(.secondarySystemBackground))
-                                .foregroundColor(overlay.bgStyle == style ? .white : .primary)
-                                .cornerRadius(999)
-                        }
-                    }
+                    containerStyleButtons
 
                     if overlay.bgStyle == .speech || overlay.bgStyle == .thought {
                         Divider().frame(height: 24)
@@ -1907,9 +1526,10 @@ struct TextOverlayEditPanel: View {
                     }
 
                     // (Background color now leads this strip, and the Border
-                    // toggle lives on the Halo row.)
+                    // toggle lives on its own row above.)
                 }
                 .padding(.horizontal, 2)
+            }
             }
 
             // Row: Width + Rotation sliders, one row — replaces the old
@@ -1920,20 +1540,34 @@ struct TextOverlayEditPanel: View {
                     value: Binding(
                         get: { Double(overlay.normalizedWidth) },
                         set: {
-                            overlay.normalizedWidth = CGFloat($0)
+                            // Never wider than the longest line needs (snaps back).
+                            var w = CGFloat($0)
+                            if overlay.bgStyle == .none, let fit = overlay.fittedWidthFraction() { w = min(w, max(fit, CGFloat(widthRange.lowerBound))) }
+                            overlay.normalizedWidth = w
                             overlay.widthAutoFit = false   // user chose a width — stop auto-fitting
                         }
                     ),
                     in: widthRange
                 )
-                Text("Rotate").font(.caption).foregroundColor(.secondary)
-                Slider(
-                    value: Binding(
-                        get: { overlay.rotation },
-                        set: { overlay.rotation = $0 }
-                    ),
-                    in: -180...180
-                )
+                if overlay.bgStyle == .none {
+                    Text("Arc").font(.caption).foregroundColor(.secondary)
+                    Slider(
+                        value: Binding(
+                            get: { overlay.arc },
+                            set: { overlay.arc = $0 }
+                        ),
+                        in: -100...100
+                    )
+                } else {
+                    Text("Rotate").font(.caption).foregroundColor(.secondary)
+                    Slider(
+                        value: Binding(
+                            get: { overlay.rotation },
+                            set: { overlay.rotation = $0 }
+                        ),
+                        in: -180...180
+                    )
+                }
             }
 
             // Row 5: Done, Delete — last.
@@ -1951,12 +1585,13 @@ struct TextOverlayEditPanel: View {
         .padding(.horizontal)
         .padding(.vertical, 10)
         .background(Color(.systemBackground))
+        .onAppear { if focusOnAppear { textFocused = true } }
         // Anything that changes the text's rendered width re-fits it, unless
         // the user has set the width by hand (widthAutoFit cleared).
-        .onChange(of: overlay.fontName) { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } }
-        .onChange(of: overlay.fontSize) { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } }
-        .onChange(of: overlay.isBold)   { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } }
-        .onChange(of: overlay.isItalic) { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } }
+        .onChange(of: overlay.fontName) { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } else { overlay.widenToFit() } }
+        .onChange(of: overlay.fontSize) { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } else { overlay.widenToFit() } }
+        .onChange(of: overlay.isBold)   { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } else { overlay.widenToFit() } }
+        .onChange(of: overlay.isItalic) { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } else { overlay.widenToFit() } }
     }
 }
 
@@ -2103,12 +1738,19 @@ struct QROverlayEditPanel: View {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        TextField("Secret message or URL…", text: $overlay.userInputText)
+                        // Two rows high; long text wraps inside the box.
+                        TextField("Secret message or URL…", text: $overlay.userInputText, axis: .vertical)
+                            .lineLimit(2, reservesSpace: true)
                             .textFieldStyle(.roundedBorder)
                             .focused($focused)
                             .autocapitalization(.none)
                             .disableAutocorrection(true)
                             .onChange(of: overlay.userInputText) { _, new in
+                                // A secret message is a single line of text: Return just becomes a space.
+                                if new.contains("\n") {
+                                    overlay.userInputText = new.replacingOccurrences(of: "\n", with: " ")
+                                    return
+                                }
                                 if new.count > 75 {
                                     overlay.userInputText = String(new.prefix(75))
                                 }

@@ -10,8 +10,15 @@ struct CardbackGreeting: Decodable, Identifiable {
     let sort_order: Int
 
     func filled(sender: String, recipient: String) -> (salutation: String, closing: String) {
+        let recipientBlank = recipient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let senderBlank = sender.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         func fill(_ s: String) -> String {
-            s.replacingOccurrences(of: "{recipient}", with: recipient)
+            // "To" and "From" are both optional: a line built around either name (e.g.
+            // "Dear {recipient}," or "Love, {sender}") is dropped when that name is
+            // blank, rather than leaving "Dear ," or "Love, ".
+            if recipientBlank && s.contains("{recipient}") { return "" }
+            if senderBlank && s.contains("{sender}") { return "" }
+            return s.replacingOccurrences(of: "{recipient}", with: recipient)
              .replacingOccurrences(of: "{sender}", with: sender)
         }
         return (fill(salutation_template), fill(closing_template))

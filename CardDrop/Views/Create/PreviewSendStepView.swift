@@ -48,6 +48,9 @@ struct SendOptionsView: View {
     var onSubmittingToLOBChanged: (Bool) -> Void = { _ in }
     // Set when the user chose Mail / Email / Message on the Sent Card sheet.
     var autoStart: SendAgainMethod? = nil
+    // The server refused the card's id (another account owns it): the host gives the
+    // draft a new id and re-bakes its art (the QR on the back carries the id).
+    var onRegenerateCardID: () async -> Void = {}
 
     @EnvironmentObject private var authManager: AuthManager
 
@@ -489,7 +492,18 @@ struct SendOptionsView: View {
                     sender: pendingMailSender,
                     recipient: pendingMailRecipient,
                     price: pendingMailPrice,
-                    frontImage: teaserImage
+                    frontImage: teaserImage,
+                    onCardIDTaken: {
+                        // Refused before any charge. Close the sheet, give the draft a new
+                        // id (first send of a draft only), and ask the user to try again.
+                        paymentHandled = true
+                        showPostcardPayment = false
+                        Task { @MainActor in
+                            if originalStatus != .sent { await onRegenerateCardID() }
+                            sendError = PostcardOrderServiceError.cardIDTaken.localizedDescription
+                            showSendErrorAlert = true
+                        }
+                    }
                 ) { success, orderID in
                     paymentHandled = true
                     showPostcardPayment = false
@@ -705,7 +719,7 @@ struct SendOptionsView: View {
                         // The server checks every order, reused render or not,
                         // so this is true for the whole wait.
                         Text("Checking your card meets our guidelines")
-                            .font(.subheadline.weight(.medium))
+                            .font(.system(size: 17, weight: .medium))
                             .foregroundColor(.primary)
                             .multilineTextAlignment(.center)
                     }
@@ -727,18 +741,18 @@ struct SendOptionsView: View {
                     Color.black.opacity(0.35).ignoresSafeArea()
                     VStack(spacing: 12) {
                         Text("Postcard Ordered")
-                            .font(.headline)
+                            .font(.system(size: 20, weight: .semibold))
                             .foregroundColor(.primary)
                             .multilineTextAlignment(.center)
                         Text("Your postcard is on its way to being printed and mailed.")
-                            .font(.subheadline.weight(.medium))
+                            .font(.system(size: 17, weight: .medium))
                             .foregroundColor(.primary)
                             .multilineTextAlignment(.center)
                         // The last thing after payment and the print partner's acceptance:
                         // the card's web page is on by default; the sender can turn it off
                         // here or later on the Sent Card screen.
                         Text("The QR code on the back opens a web page showing your card. You can turn that page off here or later on the Sent Card screen.")
-                            .font(.subheadline.weight(.medium))
+                            .font(.system(size: 17, weight: .medium))
                             .foregroundColor(.primary)
                             .multilineTextAlignment(.center)
                         Button {
@@ -779,7 +793,7 @@ struct SendOptionsView: View {
                         .disabled(isTurningOffWebPage)
                         if webPageOffFailed {
                             Text("Couldn't turn it off. Check your connection and try again.")
-                                .font(.subheadline.weight(.medium))
+                                .font(.system(size: 17, weight: .medium))
                                 .foregroundColor(.primary)
                                 .multilineTextAlignment(.center)
                         }
@@ -1272,6 +1286,12 @@ struct SendOptionsView: View {
             switch error {
             case .monthlyLimitReached, .lifetimeLimitReached:
                 setLimitPrompt(for: error)
+            case .cardIDTaken:
+                // A first send of a draft only; a card that was already sent keeps its id.
+                // The busy dialog stays up while the new id and the re-baked art are made.
+                if originalStatus != .sent { await onRegenerateCardID() }
+                sendError = error.localizedDescription
+                showSendErrorAlert = true
             default:
                 sendError = error.localizedDescription
                 showSendErrorAlert = true
@@ -1303,8 +1323,12 @@ struct MailComposeView: UIViewControllerRepresentable {
         let vc = MFMailComposeViewController()
         vc.mailComposeDelegate = context.coordinator
         if !recipientEmails.isEmpty { vc.setToRecipients(recipientEmails) }
-        let from = senderNickname?.isEmpty == false ? senderNickname! : "You"
-        vc.setSubject("\(from) sent a CardDrop")
+        // No From name: no stand-in name, a plain friendly subject.
+        if let from = senderNickname, !from.isEmpty {
+            vc.setSubject("\(from) sent a CardDrop")
+        } else {
+            vc.setSubject("You've got a CardDrop")
+        }
 
         // The shown address stays clean; the links carry ?mode=email so the card
         // page can count how it was reached.
@@ -1364,8 +1388,10 @@ struct MessageComposeView: UIViewControllerRepresentable {
         let vc = MFMessageComposeViewController()
         vc.messageComposeDelegate = context.coordinator
         if !recipients.isEmpty { vc.recipients = recipients }
-        let from = senderNickname?.isEmpty == false ? senderNickname! : "You"
-        vc.body = "\(from) sent a CardDrop\nTap to open it.\n\(cardURL.absoluteString)?mode=messages"
+        // No From name: no stand-in name, just a plain first line.
+        let firstLine: String
+        if let from = senderNickname, !from.isEmpty { firstLine = "\(from) sent a CardDrop" } else { firstLine = "You've got a CardDrop" }
+        vc.body = "\(firstLine)\nTap to open it.\n\(cardURL.absoluteString)?mode=messages"
         if let img = teaserImage {
             let thumbnail = PostcardHTMLGenerator.scaledForThumbnail(img)
             if let data = thumbnail.jpegData(compressionQuality: 0.7) {

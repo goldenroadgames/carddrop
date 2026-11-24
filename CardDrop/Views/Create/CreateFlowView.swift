@@ -11,6 +11,9 @@ struct CreateFlowView: View {
     var autoStart: SendAgainMethod? = nil
 
     @StateObject private var draft: PostcardDraft
+    // Lets the top-right Close act as "Save" for an open object editor
+    // (caption / Greetings / QR / emoji) on the Style It step.
+    @StateObject private var editorHook = EditorCloseHook()
     @State private var currentStep: Int
     @State private var currentDraftID: UUID?
     @State private var originalStatus: CardStatus = .unsent
@@ -73,7 +76,7 @@ struct CreateFlowView: View {
                     ChoosePhotoStepView(draft: draft, onNext: { currentStep = 1 })
                 case 1:
                     TextOverlayStepView(draft: draft, onNext: { currentStep = 2 }, onAlterPhoto: { currentStep = 0 },
-                                        onGoToStep: { currentStep = $0 })
+                                        onGoToStep: { currentStep = $0 }, editorHook: editorHook)
                 case 2:
                     MessageStepView(draft: draft, onNext: {
                         currentStep = 4
@@ -110,7 +113,8 @@ struct CreateFlowView: View {
                                         }
                                     },
                                     onSubmittingToLOBChanged: { isSubmittingToLOB = $0 },
-                                    autoStart: autoStart)
+                                    autoStart: autoStart,
+                                    onRegenerateCardID: { await regenerateCardID() })
                 default:
                     Text("More steps coming soon")
                         .foregroundColor(.secondary)
@@ -241,6 +245,25 @@ struct CreateFlowView: View {
         }
     }
 
+    // The server refused this draft's card id (another account already owns it;
+    // practically only a draft folder copied between accounts). Give the draft a new
+    // id, drop the old id's baked art, re-bake (the QR on the back carries the id)
+    // and persist the new id. Awaited, so the Send step's busy dialog stays up until
+    // the new art is ready and the user's next tap sends it.
+    private func regenerateCardID() async {
+        let oldID = draft.cardID
+        draft.cardID = UUID()
+        draftManager.deleteBakedArt(for: oldID)
+        await Task.yield()
+        if let result = CardRenderer.renderAndSave(draft: draft, filteredImage: filteredImage, draftManager: draftManager) {
+            bakedFrontImage   = result.front
+            bakedBackImage    = result.back
+            bakedBack6x9Image = result.back6x9
+        }
+        // Persist the new id in the index; a never-saved draft is saved on Close anyway.
+        if currentDraftID != nil { saveDraft() }
+    }
+
     // MARK: - Thumbnail
 
     private func updateThumbnail() {
@@ -256,6 +279,7 @@ struct CreateFlowView: View {
                 qrOverlays: draft.qrOverlays,
                 burstOverlays: draft.burstOverlays,
                 greetingsOverlays: draft.greetingsOverlays,
+                emojiGroups: draft.emojiGroups,
                 subjectCutoutImage: draft.subjectCutoutComposedImage,
                 size: frontSize,
                 border: draft.border,
@@ -330,18 +354,6 @@ struct CreateFlowView: View {
                 .disabled(currentStep == 0)
 
                 Button {
-                    // Write Card's To/From nicknames are required to move
-                    // forward — the step's own Next button enforces this
-                    // too, but this chevron is a second forward-navigation
-                    // path that would otherwise skip straight past it.
-                    if currentStep == 2 {
-                        let recipientMissing = draft.recipientNickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        let senderMissing = draft.senderNickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        draft.showRecipientNicknameError = recipientMissing
-                        draft.showSenderNicknameError = senderMissing
-                        guard !recipientMissing && !senderMissing else { return }
-                    }
-
                     let next = nextStep(from: currentStep)
                     if currentStep >= 1 && draft.moderationState == .untested {
                         Task {
@@ -387,6 +399,16 @@ struct CreateFlowView: View {
 
     private var closeButton: some View {
         Button {
+            // An object editor is open: Close works as that editor's Save.
+            if currentStep == 1 && editorHook.isOpen {
+                editorHook.saveRequest += 1
+                return
+            }
+            // Write step with the keyboard up: the first tap just closes the keyboard.
+            if currentStep == 2,
+               UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) {
+                return
+            }
             if hasStarted && !hasSentThisSession && (originalStatus == .unsent || isDirty) {
                 saveDraft()
                 // Close doesn't change currentStep, so it isn't
@@ -408,4 +430,12 @@ struct CreateFlowView: View {
 #Preview {
     CreateFlowView()
         .environmentObject(DraftManager())
+}
+
+/// Shared between the create flow (top-right Close) and the Style It step.
+final class EditorCloseHook: ObservableObject {
+    /// An object editor (caption, Greetings, QR, emoji...) is open.
+    @Published var isOpen = false
+    /// Bumped by Close to ask the step to save and close that editor.
+    @Published var saveRequest = 0
 }

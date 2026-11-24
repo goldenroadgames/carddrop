@@ -133,7 +133,6 @@ class PostcardDraft: ObservableObject {
     // plain independently-scaled back layer with no mirroring. Only really
     // visible/relevant with a Tilt Greetings badge, which is why its toggle
     // lives in that edit panel rather than a general Style It control.
-    @Published var photoMirrorEnabled: Bool = true
     @Published var borderText: String = "" {
         didSet { moderationState = .untested }
     }
@@ -154,6 +153,9 @@ class PostcardDraft: ObservableObject {
     @Published var qrOverlays: [QROverlay] = [] {
         didSet { moderationState = .untested }
     }
+    // Emoji wand groups. Picked from a curated list (no typed text), so no
+    // moderation reset.
+    @Published var emojiGroups: [EmojiGroup] = []
 
     // Transient — not persisted. Not @Published (no view observes it directly).
     var moderationState: ModerationState = .untested
@@ -189,13 +191,12 @@ class PostcardDraft: ObservableObject {
         return items.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
-    // Transient — not persisted. Write Card's To/From nicknames are
-    // required to move forward (but not backward); these flip true on a
+    // Transient — not persisted. Write Card's From nickname is required
+    // to move forward (To is optional; not backward); this flips true on a
     // blocked forward-navigation attempt — from either the step's own Next
     // button or the wizard's forward chevron — and clear as soon as the
     // corresponding field is edited. @Published since MessageStepView's
-    // fields observe them directly to draw a red outline.
-    @Published var showRecipientNicknameError = false
+    // field observes it directly to draw a red outline.
     @Published var showSenderNicknameError = false
 
     // Casual nicknames, entered in the first flow step
@@ -210,7 +211,9 @@ class PostcardDraft: ObservableObject {
     @Published var message: String = "" {
         didSet { moderationState = .untested }
     }
-    @Published var messageFont: CardbackMessageFont = .print
+    @Published var messageFont: CardbackMessageFont = .script   // new cards default to Script
+    // Font size slider on the Write step: scales the message font and line height (1 = default).
+    @Published var messageFontScale: CGFloat = 1
 
     // Digital-only cardback ink-free-zone content: an optional greeting
     // combo (salutation + closing) and an optional standalone phrase.
@@ -294,7 +297,6 @@ class PostcardDraft: ObservableObject {
         c.filter             = filter
         c.border             = border
         c.canvasBackgroundColor = canvasBackgroundColor
-        c.photoMirrorEnabled = photoMirrorEnabled
         c.borderText         = borderText
         c.borderFontName     = borderFontName
         c.borderTextColor    = borderTextColor
@@ -303,9 +305,11 @@ class PostcardDraft: ObservableObject {
         c.burstOverlays      = burstOverlays
         c.greetingsOverlays  = greetingsOverlays
         c.qrOverlays         = qrOverlays
+        c.emojiGroups        = emojiGroups
         c.senderNickname     = senderNickname
         c.message            = message
         c.messageFont        = messageFont
+        c.messageFontScale   = messageFontScale
         // Greeting text is recipient-specific (uses recipientNickname, which
         // is intentionally left blank below), so only the selection carries
         // over — MessageStepView recomputes greetingSalutation/Closing once
@@ -418,7 +422,7 @@ class PostcardDraft: ObservableObject {
         let imageSize = image.size
         guard imageSize.width > 0, imageSize.height > 0 else { return nil }
         let fillScale = max(size.width / imageSize.width, size.height / imageSize.height)
-        let totalScale = fillScale * imageScale
+        let totalScale = fillScale * PhotoMosaic.effectiveImageScale(imageScale, canvas: size, imageSize: imageSize)
         let scaledWidth = imageSize.width * totalScale
         let scaledHeight = imageSize.height * totalScale
 
@@ -445,7 +449,7 @@ class PostcardDraft: ObservableObject {
 
         let imageSize = image.size
         let fillScale = max(size.width / imageSize.width, size.height / imageSize.height)
-        let totalScale = fillScale * imageScale
+        let totalScale = fillScale * PhotoMosaic.effectiveImageScale(imageScale, canvas: size, imageSize: imageSize)
 
         let scaledWidth = imageSize.width * totalScale
         let scaledHeight = imageSize.height * totalScale
@@ -466,51 +470,20 @@ class PostcardDraft: ObservableObject {
             height: scaledHeight
         )
 
-        // Back layer: same photo, floored at "just covers the canvas"
-        // (imageScale never below 1.0 here, even if the front layer is
-        // zoomed out further than that) — zooms in together with the front
-        // layer past that floor. Guarantees every corner of the canvas
-        // always shows real photo content instead of the plain backdrop
-        // color, regardless of how the front layer is panned/zoomed — e.g.
-        // so a tilted Greetings badge's top-left corner is never left
-        // empty. X position is locked to the front layer's own horizontal
-        // pan (moves in unison) so wherever the back layer peeks through,
-        // it's horizontally aligned with the front layer's content — Y
-        // stays fixed/centered regardless of vertical pan, since that's
-        // what guarantees top/bottom coverage under the banner.
-        let backScale = fillScale * max(1.0, imageScale)
-        let backWidth = imageSize.width * backScale
-        let backHeight = imageSize.height * backScale
-        let backDrawRect = CGRect(
-            x: (size.width - backWidth) / 2 + imageOffset.width * size.width,
-            y: (size.height - backHeight) / 2,
-            width: backWidth,
-            height: backHeight
-        )
-
         let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { ctx in
             ctx.cgContext.clip(to: CGRect(origin: .zero, size: size))
-            // Back photo layer first (always covers, per backDrawRect above)
-            // — a solid canvasBackgroundColor, when chosen, then paints OVER
-            // it (e.g. to deliberately fill the tilt corner with a flat
-            // color instead of showing the back photo there). Default is
-            // .transparent, leaving the back photo visible as before; if
-            // this is ever an unexpected empty state with no photo at all,
-            // white/black/etc. still guarantee a solid JPEG (no alpha).
-            image.draw(in: backDrawRect)
-            // Mirror layer (user-toggleable — see photoMirrorEnabled): a
-            // vertically-flipped duplicate of the front layer's own
-            // content, reflected around the front layer's own top edge
-            // (drawRect.minY) — continues the photo as a seamless
-            // reflection into the gap above, instead of the back layer's
-            // independently-cropped (different part of the photo) view.
-            // Matches TextOverlayStepView's live-editor mirror layer exactly.
-            if photoMirrorEnabled {
+            // Mosaic first: wherever the photo doesn't cover the canvas
+            // (panned off an edge, or shrunk below the canvas), the gap is
+            // filled with mirrored copies of the photo — each neighbor a
+            // reflection of the one next to it, so seams are seamless. A solid
+            // canvasBackgroundColor, when chosen, then paints OVER it. The
+            // live editor (TextOverlayStepView) draws the identical tiles.
+            for tile in PhotoMosaic.tiles(canvas: size, drawRect: drawRect) where !tile.isOrigin {
                 ctx.cgContext.saveGState()
-                ctx.cgContext.translateBy(x: 0, y: 2 * drawRect.minY)
-                ctx.cgContext.scaleBy(x: 1, y: -1)
-                image.draw(in: drawRect)
+                ctx.cgContext.translateBy(x: tile.rect.midX, y: tile.rect.midY)
+                ctx.cgContext.scaleBy(x: tile.flipX ? -1 : 1, y: tile.flipY ? -1 : 1)
+                image.draw(in: CGRect(x: -tile.rect.width / 2, y: -tile.rect.height / 2, width: tile.rect.width, height: tile.rect.height))
                 ctx.cgContext.restoreGState()
             }
             if canvasBackgroundColor != .transparent {
@@ -519,5 +492,73 @@ class PostcardDraft: ObservableObject {
             }
             image.draw(in: drawRect)
         }
+    }
+}
+
+
+// MARK: - Photo mosaic  (fills canvas the photo doesn't cover)
+
+/// When the photo is panned off an edge or shrunk below the canvas, the rest
+/// of the canvas is a mosaic of mirrored copies of it: the tile to the right
+/// is the photo flipped left/right, the tile above is it flipped up/down, and
+/// so on, so every seam is a clean reflection. Shared by the live editor and
+/// the baked render so they place tiles identically.
+struct PhotoMosaic {
+    struct Tile: Identifiable {
+        let i: Int          // columns from the photo's own tile
+        let j: Int          // rows from the photo's own tile
+        let rect: CGRect
+        var id: String { "\(i),\(j)" }
+        var isOrigin: Bool { i == 0 && j == 0 }
+        var flipX: Bool { abs(i) % 2 == 1 }
+        var flipY: Bool { abs(j) % 2 == 1 }
+    }
+
+    /// Most tiles that may be on the canvas at once (counting partial ones).
+    static let maxTiles = 12
+
+    /// Every tile that touches `canvas`, given the photo's own rect `drawRect`.
+    static func tiles(canvas: CGSize, drawRect r: CGRect) -> [Tile] {
+        guard r.width > 0, r.height > 0, canvas.width > 0, canvas.height > 0 else { return [] }
+        let iMin = Int((-r.maxX / r.width).rounded(.down)) + 1
+        let iMax = Int(((canvas.width - r.minX) / r.width).rounded(.up)) - 1
+        let jMin = Int((-r.maxY / r.height).rounded(.down)) + 1
+        let jMax = Int(((canvas.height - r.minY) / r.height).rounded(.up)) - 1
+        guard iMin <= iMax, jMin <= jMax else { return [] }
+        var out: [Tile] = []
+        for j in jMin...jMax {
+            for i in iMin...iMax {
+                out.append(Tile(i: i, j: j, rect: r.offsetBy(dx: CGFloat(i) * r.width, dy: CGFloat(j) * r.height)))
+            }
+        }
+        return out
+    }
+
+    /// Smallest `imageScale` (1.0 = photo just fills the canvas) that keeps the
+    /// tile count at or under `maxTiles` however the photo is panned.
+    static func minImageScale(canvas: CGSize, imageSize: CGSize) -> CGFloat {
+        guard canvas.width > 0, canvas.height > 0, imageSize.width > 0, imageSize.height > 0 else { return 1 }
+        let fill = max(canvas.width / imageSize.width, canvas.height / imageSize.height)
+        var best: CGFloat = 1
+        var s: CGFloat = 1
+        while s >= 0.1 {
+            let tw = imageSize.width * fill * s
+            let th = imageSize.height * fill * s
+            // Worst case count over every pan position.
+            let count = (Int((canvas.width / tw).rounded(.up)) + 1) * (Int((canvas.height / th).rounded(.up)) + 1)
+            if count > maxTiles { break }
+            best = s
+            s -= 0.01
+        }
+        // The photo may shrink twice as far as the tile limit alone allows.
+        return max(0.1, best * shrinkAllowance)
+    }
+
+    /// How much further than the `maxTiles` limit the photo may shrink
+    /// (0.5 = twice as far).
+    static let shrinkAllowance: CGFloat = 0.5
+
+    static func effectiveImageScale(_ scale: CGFloat, canvas: CGSize, imageSize: CGSize) -> CGFloat {
+        max(scale, minImageScale(canvas: canvas, imageSize: imageSize))
     }
 }

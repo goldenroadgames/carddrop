@@ -230,18 +230,60 @@ struct ChoosePhotoStepView: View {
             InspireGalleryView()
                 .presentationBackground(Color(.systemBackground))
         }
-        .alert("Photo May Print Blurry", isPresented: $showLowResAlert) {
-            Button("Use Anyway") {
-                draft.image = pendingLowResImage
-                pendingLowResImage = nil
+        .overlay {
+            // Custom dialog (app dialog standard in CLAUDE.md). A choice, so
+            // the backdrop does not dismiss it.
+            if showLowResAlert {
+                ZStack {
+                    Color.black.opacity(0.35).ignoresSafeArea()
+                    VStack(spacing: 12) {
+                        Text("Photo May Print Blurry")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .multilineTextAlignment(.center)
+                        Text("This photo is lower resolution than recommended for a postcard and may not print as sharply as you'd like.")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundColor(.primary)
+                            .multilineTextAlignment(.center)
+                        Button {
+                            if let picked = pendingLowResImage { applyInitialOrientation(for: picked) }
+                            draft.image = pendingLowResImage
+                            pendingLowResImage = nil
+                            showLowResAlert = false
+                        } label: {
+                            Text("Use Anyway")
+                                .font(.system(size: 17, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Color.brandBlue)
+                                .foregroundColor(.white)
+                                .cornerRadius(999)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 4)
+                        Button {
+                            pendingLowResImage = nil
+                            showLowResAlert = false
+                            isPickerPresented = true
+                        } label: {
+                            Text("Choose Different Photo")
+                                .font(.system(size: 17, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Color(.secondarySystemBackground))
+                                .foregroundColor(.primary)
+                                .cornerRadius(999)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(24)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    .padding(.horizontal, 48)
+                }
+                .transition(.opacity)
             }
-            Button("Choose Different Photo", role: .cancel) {
-                pendingLowResImage = nil
-                isPickerPresented = true
-            }
-        } message: {
-            Text("This photo is lower resolution than recommended for a postcard and may not print as sharply as you'd like.")
         }
+        .animation(.easeInOut(duration: 0.2), value: showLowResAlert)
         .alert("Photo Not Allowed", isPresented: $showModerationAlert) {
             Button("Choose a Different Photo", role: .cancel) { isPickerPresented = true }
         } message: {
@@ -282,10 +324,21 @@ struct ChoosePhotoStepView: View {
                 return
             }
 
+            applyInitialOrientation(for: image)
             draft.image = image
             draft.imageScale = 1.0
             draft.imageOffset = .zero
         }
+    }
+
+    // Only for the FIRST photo of a new postcard (no image yet): a taller-
+    // than-wide photo starts the card in Portrait, anything else keeps the
+    // Landscape default. Replacing the photo later leaves the orientation
+    // as the user set it. UIImage.size already accounts for the photo's
+    // rotation, so a portrait phone photo reads as taller than wide.
+    private func applyInitialOrientation(for image: UIImage) {
+        guard draft.image == nil else { return }
+        draft.orientation = image.size.height > image.size.width ? .portrait : .landscape
     }
 
     // Pinch/drag hint, the photo canvas itself, and "Choose a Different

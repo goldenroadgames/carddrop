@@ -63,14 +63,63 @@ class DraftManager: ObservableObject {
         return snapshot.id
     }
 
+    /// Makes an exact, independent copy of a draft, front and back: the whole
+    /// saved snapshot (every overlay, the message, sender and recipient details,
+    /// step) plus every picture saved with it (the original photo, the subject
+    /// cutout, the styled front and back pictures, and any baked card art), file
+    /// for file. Only the draft id and the card id are new, and the copy is
+    /// saved as an unsent draft. Returns the copy's id.
+    @discardableResult
+    func duplicate(_ snapshot: PostcardDraftSnapshot) -> UUID {
+        var copy = snapshot
+        copy.id = UUID()
+        copy.cardID = UUID()
+        copy.createdAt = Date()
+        copy.lastModified = Date()
+        copy.status = .unsent
+
+        func copyFile(_ from: String, _ to: String) {
+            let source = directory.appendingPathComponent(from)
+            guard FileManager.default.fileExists(atPath: source.path) else { return }
+            let target = directory.appendingPathComponent(to)
+            try? FileManager.default.removeItem(at: target)
+            try? FileManager.default.copyItem(at: source, to: target)
+        }
+        for suffix in ["original", "front", "back", "back6x9"] {
+            copyFile("\(snapshot.id)_\(suffix).jpg", "\(copy.id)_\(suffix).jpg")
+        }
+        copyFile("\(snapshot.id)_subjectCutout.png", "\(copy.id)_subjectCutout.png")
+        // Baked card art is saved under the CARD id.
+        if let oldCardID = snapshot.cardID, let newCardID = copy.cardID {
+            for suffix in ["front", "back", "back6x9"] {
+                copyFile("\(oldCardID.uuidString)_\(suffix).jpg", "\(newCardID.uuidString)_\(suffix).jpg")
+            }
+        }
+
+        drafts.insert(copy, at: 0)
+        persistIndex()
+        return copy.id
+    }
+
     func delete(_ id: UUID) {
+        // The baked front/back art is saved under the CARD id (saveFront / saveBack /
+        // saveBack6x9), not this snapshot id, so look that up before the entry goes.
+        let cardID = drafts.first { $0.id == id }?.cardID
         drafts.removeAll { $0.id == id }
         deleteImageFromDisk(name: "\(id)_original")
         deleteImageFromDisk(name: "\(id)_front")
         deleteImageFromDisk(name: "\(id)_back")
         deleteImageFromDisk(name: "\(id)_back6x9")
         deletePNGFromDisk(name: "\(id)_subjectCutout")
+        if let cardID { deleteBakedArt(for: cardID) }
         persistIndex()
+    }
+
+    /// The baked front/back art, which is saved under the CARD id.
+    func deleteBakedArt(for cardID: UUID) {
+        deleteImageFromDisk(name: "\(cardID.uuidString)_front")
+        deleteImageFromDisk(name: "\(cardID.uuidString)_back")
+        deleteImageFromDisk(name: "\(cardID.uuidString)_back6x9")
     }
 
     /// Delete all data for the current user (anonymous sign-out discard path).
@@ -208,6 +257,12 @@ class DraftManager: ObservableObject {
             )
             persistIndex()
         }
+    }
+
+    /// True once a draft has a styled front picture saved (it reaches Style It);
+    /// before that the tile only has the raw photo.
+    func hasDraftFront(snapshotID: UUID) -> Bool {
+        FileManager.default.fileExists(atPath: directory.appendingPathComponent("\(snapshotID)_front.jpg").path)
     }
 
     func loadFront(for cardID: UUID) -> UIImage? {

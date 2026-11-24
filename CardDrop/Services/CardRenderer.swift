@@ -57,6 +57,7 @@ struct CardRenderer {
                 qrOverlays: draft.qrOverlays,
                 burstOverlays: draft.burstOverlays,
                 greetingsOverlays: draft.greetingsOverlays,
+                emojiGroups: draft.emojiGroups,
                 subjectCutoutImage: draft.subjectCutoutComposedImage,
                 size: frontSize,
                 border: draft.border,
@@ -147,13 +148,16 @@ struct CardRenderer {
                 qrOverlays: draft.qrOverlays,
                 burstOverlays: draft.burstOverlays,
                 greetingsOverlays: draft.greetingsOverlays,
+                emojiGroups: draft.emojiGroups,
                 subjectCutoutImage: draft.subjectCutoutComposedImage,
                 size: frontSize,
                 border: draft.border,
                 orientation: draft.orientation,
                 borderText: draft.borderText,
                 borderFontName: draft.borderFontName,
-                borderTextColor: draft.borderTextColor
+                borderTextColor: draft.borderTextColor,
+                // The same 225 px QR on both card sizes (the 4x6 canvas is smaller than the 6x9's).
+                qrSizeFraction: size == .fourBySix ? 225.0 / frontShortSideBleed4x6 : QROverlay.fixedNormalizedSize
             )
         )
         fRenderer.proposedSize = ProposedViewSize(frontSize)

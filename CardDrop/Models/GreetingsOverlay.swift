@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Greetings Color Palette
 
@@ -65,6 +66,12 @@ struct GreetingsPreset: Identifiable {
                          outlineColor: .white, scriptColor: .greetingsScriptYellow,
                          badgeColor: .brandBlue,
                          fillStripes: rainbowStripes, stripesVertical: true, gradientStripes: true),
+    ]
+
+    // The two solid red/blue schemes, no longer offered in the panel (a color
+    // picker replaced them) but kept so cards saved with them still look the
+    // same.
+    private static let legacy: [GreetingsPreset] = [
         GreetingsPreset(id: "scheme3",
                          baseColor: .greetingsRed, shadeColor: .greetingsBlue,
                          outlineColor: .white, scriptColor: .greetingsScriptYellow,
@@ -76,32 +83,118 @@ struct GreetingsPreset: Identifiable {
     ]
 
     static func find(_ id: String) -> GreetingsPreset {
-        all.first { $0.id == id } ?? all[0]
+        (all + legacy).first { $0.id == id } ?? all[0]
+    }
+
+    // MARK: Custom color (the color picker)
+
+    static let customID = "custom"
+
+    // The scheme to draw for an overlay: a fixed one, or one built from the
+    // picked color.
+    static func resolve(presetID: String, customColor: Color, customDrop: GreetingsDropChoice? = nil) -> GreetingsPreset {
+        presetID == customID ? custom(color: customColor, drop: customDrop) : find(presetID)
+    }
+
+    // The drop shadow picked automatically for a color (see
+    // GreetingsCustomColorRules). The Drop button can override it.
+    static func automaticDrop(for color: Color) -> GreetingsDropChoice {
+        typealias Rules = GreetingsCustomColorRules
+        let ui = UIColor(color)
+        var r: CGFloat = 0, g: CGFloat = 0, bl: CGFloat = 0, a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &bl, alpha: &a)
+        let luma = 0.299 * r + 0.587 * g + 0.114 * bl
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0
+        if !ui.getHue(&h, saturation: &s, brightness: &b, alpha: &a) { h = 0; s = 0; b = luma }
+        let isNeutral = s < Rules.neutralSaturation                       // black / gray / white
+        let isBlue = !isNeutral && Rules.blueHues.contains(h)
+        let isDark = luma <= Rules.darkLuma
+        if luma >= Rules.lightShadowLuma { return .white }               // light fill: near-white shadow
+        // Red only under a dark blue, black or dark gray; charcoal under all else.
+        return (isDark && (isNeutral || isBlue)) ? .red : .charcoal
+    }
+
+    // Builds a scheme from any picked color: the color is the letter fill, and
+    // the depth / drop-shadow is one of the app's two: BLUE under every color,
+    // except under DARK fills that are blue, black or gray, which get RED
+    // (see GreetingsCustomColorRules). White outline, except under a very
+    // light fill.
+    static func custom(color: Color, drop: GreetingsDropChoice? = nil) -> GreetingsPreset {
+        typealias Rules = GreetingsCustomColorRules
+        let ui = UIColor(color)
+        var r: CGFloat = 0, g: CGFloat = 0, bl: CGFloat = 0, a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &bl, alpha: &a)
+        let luma = 0.299 * r + 0.587 * g + 0.114 * bl
+        // The shadow: the user's Drop choice, else the automatic pick.
+        let shade: Color = (drop ?? automaticDrop(for: color)).color
+        let outline: Color = luma >= Rules.veryLightLuma ? Color(white: Rules.darkOutlineWhite) : .white
+
+        return GreetingsPreset(id: customID,
+                               baseColor: color, shadeColor: shade,
+                               outlineColor: outline, scriptColor: .greetingsScriptYellow,
+                               badgeColor: .brandBlue)
     }
 }
+
+// The three drop shadows a custom big-word color can have.
+enum GreetingsDropChoice: String, CaseIterable {
+    case charcoal, red, white, none
+    var color: Color {
+        switch self {
+        case .charcoal: return GreetingsCustomColorRules.shadowForOthers
+        case .red:      return GreetingsCustomColorRules.shadowForDarks
+        case .white:    return GreetingsCustomColorRules.shadowForVeryLight
+        case .none:     return .clear                      // no drop shadow
+        }
+    }
+    var next: GreetingsDropChoice {
+        let all = Self.allCases
+        return all[(all.firstIndex(of: self)! + 1) % all.count]
+    }
+}
+
+// Tuning for the shadow / outline chosen for a custom big-word color.
+// luma = 0.299 R + 0.587 G + 0.114 B (0 black ... 1 white).
+enum GreetingsCustomColorRules {
+    // The two shadow colors (these are only for the color picker; the fixed
+    // schemes keep their own).
+    static let shadowForOthers = Color(red: 0x1C / 255.0, green: 0x1C / 255.0, blue: 0x1C / 255.0)   // #1C1C1C charcoal — everything except the case below
+    static let shadowForVeryLight = Color(red: 0xFC / 255.0, green: 0xFF / 255.0, blue: 0xFF / 255.0)   // #FCFFFF — very light fills (luma >= lightShadowLuma)
+    static let shadowForDarks  = Color(red: 0xE2 / 255.0, green: 0x24 / 255.0, blue: 0x00 / 255.0)   // #E22400 — dark blue, black, dark gray
+    // Hues (0...1 around the wheel: 0 red, 0.33 green, 0.5 cyan, 0.67 blue,
+    // 0.83 magenta) counted as "blue": cyan through true blue (to ~260°).
+    // Purples and violets start above this and get the blue shadow.
+    static let blueHues: ClosedRange<CGFloat> = 0.50...0.72
+
+    // "Dark": luma (0.299 R + 0.587 G + 0.114 B, 0 black ... 1 white) at or below this.
+    static let darkLuma: CGFloat = 0.30
+    static let neutralSaturation: CGFloat = 0.15     // below: black / white / gray (not "blue")
+    // At/above this the SHADOW turns near-white (lower than the outline's cutoff
+    // so bright yellows, cyans, oranges and light greens count too).
+    static let lightShadowLuma: CGFloat = 0.65
+    static let veryLightLuma: CGFloat = 0.85         // at/above: the outline turns dark
+    static let darkOutlineWhite: CGFloat = 0.12
+}
+
 
 // MARK: - Greetings Fixed Position  (replaces free drag/rotate with 3 presets)
 
 enum GreetingsFixedPosition: String, CaseIterable {
-    case center   // horizontal center, inset 20px from top, no rotation
+    case center   // "Level": horizontal center, inset 20px from top, no rotation
     case left     // tilted, hugging the top-left while guaranteeing 0.5in
                   // clearance from the card's left/right edges — see center(...)
-    // Identical to Tilt, except the background also fills the top-left corner
-    // that Tilt leaves exposed (so the badge is a polygon, not just a tilted
-    // band). Raw value deliberately NOT "corner": an older, removed position
-    // used that name, and old drafts must not decode into this one.
-    case corner = "tiltFill"
+    // (The old "Corner" position, raw value "tiltFill", was removed along with
+    // banner backgrounds; saved drafts that used it open as Tilt — see
+    // GreetingsOverlaySnapshot.)
 
     var displayName: String {
         switch self {
-        case .center: return "Center"
+        case .center: return "Level"
         case .left:   return "Tilt"
-        case .corner: return "Corner"
         }
     }
 
-    /// Tilt and Corner share all placement/rotation/clearance math.
-    var isTilt: Bool { self == .left || self == .corner }
+    var isTilt: Bool { self == .left }
 
     func rotationDegrees(isLandscape: Bool) -> Double {
         guard isTilt else { return 0 }
@@ -125,7 +218,7 @@ enum GreetingsFixedPosition: String, CaseIterable {
         case .center:
             // Fully bled to the top edge — no inset. Still horizontally centered.
             return CGPoint(x: canvasSize.width / 2, y: h / 2)
-        case .left, .corner:
+        case .left:
             let theta = rotationDegrees(isLandscape: isLandscape) * .pi / 180
             let cosT = CGFloat(cos(theta)), sinT = CGFloat(sin(theta))
             // Axis-aligned bounding box of the WxH badge once rotated by
@@ -133,11 +226,11 @@ enum GreetingsFixedPosition: String, CaseIterable {
             // need to keep clear of the card's left/right edges.
             let halfBBoxW = (abs(w * cosT) + abs(h * sinT)) / 2
             let halfBBoxH = (abs(w * sinT) + abs(h * cosT)) / 2
-            // Guaranteed minimum clearance from the left/right edges — 0.5in
+            // Guaranteed minimum clearance from the left/right edges — 3/8in
             // at 300dpi print scale (vs. letterEdgeClearance's 0.25in, which
             // only governs the un-rotated .center badge and the letters'
             // inset from their OWN badge edge, not the card edge).
-            let clearance: CGFloat = 150 * insetScale
+            let clearance: CGFloat = GreetingsBadgeRenderer.cardEdgeClearance * insetScale
             let minCx = clearance + halfBBoxW
             let maxCx = canvasSize.width - clearance - halfBBoxW
             // Hug the left side of the valid range (preserves the original
@@ -159,108 +252,10 @@ enum GreetingsFixedPosition: String, CaseIterable {
             // in principle extend above the canvas top, but a fixed,
             // word-length-independent crossing point is the explicit
             // requirement here.
-            let leftEdgeCrossingY: CGFloat = 150 * insetScale  // 0.5in at 300dpi print scale
+            let leftEdgeCrossingY: CGFloat = 112.5 * insetScale  // 3/8in at 300dpi print scale
             let cy = leftEdgeCrossingY + cx * tan(theta) + (h / 2) / cos(theta)
             return CGPoint(x: cx, y: cy)
         }
-    }
-}
-
-// MARK: - Corner background  (the "Corner" position's polygon)
-//
-// One filled path, in the CANVAS's own coordinate space (not the rotated
-// ribbon's): the rotated ribbon rectangle PLUS the triangle above the ribbon's
-// top edge, out to the card's top-left corner — the area Tilt leaves exposed.
-// A single path filled once, so the opacity slider never shows a seam or a
-// darker overlap where the two pieces meet. The triangle is built from the
-// ribbon's real top-edge line (same transform as the drawn ribbon), so it
-// stays exactly flush with it for any word/orientation, and it's pushed out
-// past the canvas (`overshoot`) and tucked slightly under the ribbon so no
-// hairline shows at the seam.
-struct GreetingsCornerBackgroundShape: Shape {
-    var ribbonCenter: CGPoint   // ribbon center, in the same units as the rest
-    var ribbonSize: CGSize      // un-rotated ribbon width/height
-    var theta: CGFloat          // rotation, radians (same sign as rotationEffect)
-    var overshoot: CGFloat      // how far past the canvas edges to extend
-    var tuck: CGFloat           // how far the triangle overlaps under the ribbon
-
-    func path(in rect: CGRect) -> Path {
-        let c = cos(theta), s = sin(theta)
-        func rot(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: ribbonCenter.x + x * c - y * s, y: ribbonCenter.y + x * s + y * c)
-        }
-        let hw = ribbonSize.width / 2, hh = ribbonSize.height / 2
-        var p = Path()
-        // Ribbon, clockwise on screen.
-        p.move(to: rot(-hw, -hh))
-        p.addLine(to: rot(hw, -hh))
-        p.addLine(to: rot(hw, hh))
-        p.addLine(to: rot(-hw, hh))
-        p.closeSubpath()
-
-        // The ribbon's top-edge line, nudged `tuck` down into the ribbon.
-        let p0 = rot(-hw, -hh + tuck)
-        let d = CGPoint(x: c, y: s)
-        guard abs(d.x) > 0.0001, abs(d.y) > 0.0001 else { return p }
-        let minX = rect.minX - overshoot, minY = rect.minY - overshoot
-        let tY = (minY - p0.y) / d.y                      // where the line reaches y = minY
-        let tX = (minX - p0.x) / d.x                      // where the line reaches x = minX
-        let atTop  = CGPoint(x: p0.x + tY * d.x, y: minY)
-        let atLeft = CGPoint(x: minX, y: p0.y + tX * d.y)
-        // Triangle (also clockwise): canvas corner → along the top → down the line to the left edge.
-        p.move(to: CGPoint(x: minX, y: minY))
-        p.addLine(to: atTop)
-        p.addLine(to: atLeft)
-        p.closeSubpath()
-        return p
-    }
-}
-
-// MARK: - Greetings Safe Zone  (photo gesture-clamp boundary)
-
-extension GreetingsOverlay {
-    /// Bottom edge of the (first) badge's rendered footprint — rotated
-    /// bounding box for Tilt, plain badge height for Center — as a fraction
-    /// of canvas height (0 = top edge, 1 = bottom edge). Used to define the
-    /// "safe zone" below which the front photo layer must always fully
-    /// cover, regardless of zoom/pan, so an unintentional design error
-    /// (photo zoomed out enough to leave a gap not hidden behind the
-    /// banner) can't happen. Uses the same cheap estimate (not a real
-    /// re-render) the live editor's own initial-placement fallback uses —
-    /// good enough for a gesture-clamp boundary, doesn't need pixel-exact
-    /// precision. Returns 0 (no safe zone) when there's no Greetings badge.
-    static func safeZoneTopFraction(for overlays: [GreetingsOverlay], isLandscape: Bool) -> CGFloat {
-        guard let overlay = overlays.first else { return 0 }
-        let referenceWidth: CGFloat = isLandscape ? 2775 : 1875
-        let referenceHeight: CGFloat = isLandscape ? 1875 : 2775
-        let scriptFontSize = GreetingsGeometry.scriptFontSize(for: overlay.scriptText, isLandscape: isLandscape, scale: 1.0)
-        let bigWordFontSize = GreetingsGeometry.bigWordFontSize(
-            forLetterHeight: 225, maxBadgeWidth: referenceWidth - 2 * GreetingsBadgeRenderer.cardEdgeClearance,
-            word: overlay.word, scriptText: overlay.scriptText, fontName: GreetingsGeometry.bigWordFontName, scriptFontSize: scriptFontSize,
-            isLandscape: isLandscape, printScale: 1.0)
-        let geometry = GreetingsGeometry(
-            word: overlay.word, scriptText: overlay.scriptText, fontName: GreetingsGeometry.bigWordFontName, bigWordFontSize: bigWordFontSize,
-            scriptFontSize: scriptFontSize, isLandscape: isLandscape, printScale: 1.0,
-            isTilt: overlay.fixedPosition.isTilt)
-        let badgeSize = geometry.estimatedBadgeSize()
-        let canvasSize = CGSize(width: referenceWidth, height: referenceHeight)
-        let center = overlay.fixedPosition.center(badgeSize: badgeSize, canvasSize: canvasSize)
-
-        let bottomY: CGFloat
-        if overlay.fixedPosition.isTilt {
-            // Use the bottom-RIGHT corner's actual (rotated) Y specifically
-            // — not the overall lowest point of the rotated bounding box
-            // (which is the bottom-left corner, given this rotation
-            // direction, and sits lower/stricter than necessary).
-            let theta = overlay.fixedPosition.rotationDegrees(isLandscape: isLandscape) * .pi / 180
-            let localX = badgeSize.width / 2
-            let localY = badgeSize.height / 2
-            let rotatedY = localX * sin(theta) + localY * cos(theta)
-            bottomY = center.y + rotatedY
-        } else {
-            bottomY = center.y + badgeSize.height / 2
-        }
-        return min(1, max(0, bottomY / referenceHeight))
     }
 }
 
@@ -274,7 +269,7 @@ enum GreetingsBadgeColor: String, CaseIterable, Identifiable {
     // white. ("maroon" is the red swatch and "cream" the yellow one — the names
     // are kept because they're the persisted raw values.) Safe to reorder:
     // saved drafts store the raw string, not the position.
-    // GreetingsOverlay.badgeColorChoice's own default stays .blue.
+    // GreetingsOverlay.badgeColorChoice's own default is .transparent.
     case transparent, blue, maroon, cream, black, white
 
     var id: String { rawValue }
@@ -327,6 +322,16 @@ enum GreetingsScriptColor: String, CaseIterable, Identifiable {
     }
 }
 
+extension GreetingsScriptColor {
+    // Halo for a freely picked script color: yellow behind dark colors, black otherwise.
+    static func autoHalo(for color: Color) -> Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let lum = 0.299 * r + 0.587 * g + 0.114 * b
+        return lum < 0.3 ? .greetingsScriptYellow : .black
+    }
+}
+
 // MARK: - Greetings Overlay Model
 
 struct GreetingsOverlay: Identifiable {
@@ -338,25 +343,174 @@ struct GreetingsOverlay: Identifiable {
     // hides the script line (see GreetingsGeometry.displayScriptText).
     var scriptText: String = "greetings from"
     var presetID: String
+    // The picked color when presetID == GreetingsPreset.customID (otherwise unused).
+    var customColor: Color = .brandBlue
+    // The user's Drop-button choice for the custom color; nil = automatic.
+    var customDrop: GreetingsDropChoice? = nil
     var fixedPosition: GreetingsFixedPosition = .left
     // Background badge opacity — slider-controlled, 0 (fully clear) to 1
     // (fully opaque), defaulting fully opaque.
     var backgroundOpacity: CGFloat = 1.0
     // Background badge color — independent of the presetID color scheme
     // (which has its own, now-unused, fixed `badgeColor: Color`). Defaults
-    // to the CardDrop brand blue.
-    var badgeColorChoice: GreetingsBadgeColor = .blue
+    // to transparent (no background); blue etc. are one tap away.
+    var badgeColorChoice: GreetingsBadgeColor = .transparent
     // "greetings from" script text color — defaults to yellow (selected)
     // rather than nil/auto so a swatch (and its halo) is always in effect
     // without requiring the user to tap one first.
     var scriptColorChoice: GreetingsScriptColor? = .yellow
+    // Any color picked from the swatch grid for the "greetings from" line; when set it
+    // replaces scriptColorChoice's color (halo is chosen automatically: black, or yellow on dark colors).
+    var scriptCustomColor: Color? = nil
     // Whether the fixed-color halo/border shows behind the script text —
     // independent of badgeColorChoice; the halo's own color is fixed per
     // scriptColorChoice (see GreetingsScriptColor.haloColor), not user-chosen.
     var haloEnabled: Bool = false
+    // Which color the halo takes: .auto = the script color's own halo (as before); the Halo
+    // button loops black -> white -> off like the caption Halo.
+    var haloChoice: TextOverlay.HaloChoice = .auto
+    var scriptHaloColor: Color {
+        switch haloChoice {
+        case .black: return .black
+        case .white: return .white
+        case .auto:
+            return scriptCustomColor.map { GreetingsScriptColor.autoHalo(for: $0) } ?? scriptColorChoice?.haloColor ?? .black
+        }
+    }
+    var scriptHaloIsWhite: Bool { haloChoice == .white }
+    mutating func cycleHalo() {
+        if !haloEnabled { haloEnabled = true; haloChoice = .black; return }
+        if haloChoice == .white { haloEnabled = false; haloChoice = .auto } else { haloChoice = .white }
+    }
+    // User-chosen sizes (see GreetingsSizing for the ranges). nil = untouched:
+    // a new banner uses the defaults; an old banner (bannerIsLegacy) keeps the
+    // size it always had until its slider is first moved.
+    var scriptSizePt: CGFloat? = nil          // "greetings from" font size, printed points
+    var bigWordHeightInches: CGFloat? = nil   // big word's letter (cap) height, inches
+    // True for banners saved before these sliders existed. Their banner
+    // (background) size keeps being measured from their old sizes, so it
+    // doesn't change when one of their sliders is first used.
+    var bannerIsLegacy: Bool = false
+    // How far the user has dragged each element from its default spot inside
+    // the banner, in print-canvas px (+x right, +y down, in the banner's own
+    // un-rotated axes). Always clamped so the element stays inside the banner.
+    var scriptOffset: CGSize = .zero
+    var bigWordOffset: CGSize = .zero
+    // Whole-badge move from its Level/Tilt default spot, in print-canvas px
+    // (card space). The phrase keeps its place relative to the big word.
+    var groupOffset: CGSize = .zero
 
     init(presetID: String = GreetingsPreset.all[0].id) {
         self.presetID = presetID
+    }
+}
+
+// MARK: - Greetings Sizing  (slider ranges + how sizes resolve)
+
+enum GreetingsSizing {
+    // Print canvas is 300 DPI; font sizes below are print-canvas pixels.
+    static let pxPerInch: CGFloat = 300
+
+    // "greetings from" line, in printed points (72 pt = 1in).
+    static let scriptMinPt: CGFloat = 24
+    static let scriptDefaultPt: CGFloat = 30
+    static let scriptMaxPt: CGFloat = 42
+
+    // Big word letter (cap) height, inches.
+    static let bigMinInches: CGFloat = 0.5
+    static let bigDefaultInches: CGFloat = 0.65
+    static let bigMaxInches: CGFloat = 3.0   // temporary, to see it; planned max is 1.0
+    // What banners saved before the sliders used (225px at 300 DPI).
+    static let bigLegacyInches: CGFloat = 0.75
+
+    static func px(fromPt pt: CGFloat) -> CGFloat { pt / 72 * pxPerInch }
+    static func pt(fromPx px: CGFloat) -> CGFloat { px / pxPerInch * 72 }
+}
+
+extension GreetingsOverlay {
+    /// Font sizes (print-canvas px) to draw with. `reference: true` gives the
+    /// sizes the banner's minimum size is measured from — the defaults, or the
+    /// old sizes for a legacy banner — ignoring the sliders.
+    func resolvedFontSizes(isLandscape: Bool, reference: Bool = false) -> (script: CGFloat, bigWord: CGFloat) {
+        let referenceWidth: CGFloat = isLandscape ? 2775 : 1875
+        let baseScriptPx: CGFloat = bannerIsLegacy
+            ? GreetingsGeometry.scriptFontSize(for: scriptText, isLandscape: isLandscape, scale: 1.0)
+            : GreetingsSizing.px(fromPt: GreetingsSizing.scriptDefaultPt)
+        let baseHeightPx: CGFloat = (bannerIsLegacy ? GreetingsSizing.bigLegacyInches : GreetingsSizing.bigDefaultInches) * GreetingsSizing.pxPerInch
+
+        var scriptPx = baseScriptPx
+        var heightPx = baseHeightPx
+        if !reference {
+            if let pt = scriptSizePt {
+                scriptPx = GreetingsSizing.px(fromPt: min(max(pt, GreetingsSizing.scriptMinPt), GreetingsSizing.scriptMaxPt))
+            }
+            if let inches = bigWordHeightInches {
+                heightPx = min(max(inches, GreetingsSizing.bigMinInches), GreetingsSizing.bigMaxInches) * GreetingsSizing.pxPerInch
+            }
+        }
+        // Edge-fit still wins: a long word shrinks to fit between the card-edge margins.
+        let bigWordPx = GreetingsGeometry.bigWordFontSize(
+            forLetterHeight: heightPx, maxBadgeWidth: referenceWidth - 2 * GreetingsBadgeRenderer.cardEdgeClearance,
+            word: word, scriptText: scriptText, fontName: GreetingsGeometry.bigWordFontName, scriptFontSize: scriptPx,
+            isLandscape: isLandscape, printScale: 1.0)
+        return (scriptPx, bigWordPx)
+    }
+
+    /// Estimated banner size: never smaller than the reference layout, grows
+    /// only when the current sizes need more room.
+    func estimatedBannerSize(isLandscape: Bool) -> CGSize {
+        func size(_ f: (script: CGFloat, bigWord: CGFloat)) -> CGSize {
+            GreetingsGeometry(
+                word: word, scriptText: scriptText, fontName: GreetingsGeometry.bigWordFontName, bigWordFontSize: f.bigWord,
+                scriptFontSize: f.script, isLandscape: isLandscape, printScale: 1.0,
+                isTilt: fixedPosition.isTilt).estimatedBadgeSize()
+        }
+        let a = size(resolvedFontSizes(isLandscape: isLandscape))
+        let r = size(resolvedFontSizes(isLandscape: isLandscape, reference: true))
+        return CGSize(width: max(a.width, r.width), height: max(a.height, r.height))
+    }
+
+    /// Values the two sliders show. An untouched old banner's script line is
+    /// bigger than the slider range, so it shows at the top end until moved.
+    func scriptSliderPt(isLandscape: Bool) -> CGFloat {
+        let pt = scriptSizePt ?? GreetingsSizing.pt(fromPx: resolvedFontSizes(isLandscape: isLandscape, reference: true).script)
+        return min(max(pt, GreetingsSizing.scriptMinPt), GreetingsSizing.scriptMaxPt)
+    }
+    /// The largest letter height (inches) the big word can reach before its width hits the
+    /// card-edge margins; above this the font stops growing. The Banner slider ends here.
+    private static var fitMaxCache: [String: CGFloat] = [:]
+    func bigWordFitMaxInches(isLandscape: Bool) -> CGFloat {
+        let scriptPx = resolvedFontSizes(isLandscape: isLandscape).script
+        let key = "\(word)|\(scriptText)|\(isLandscape)|\(scriptPx)"
+        if let cached = Self.fitMaxCache[key] { return cached }
+        let referenceWidth: CGFloat = isLandscape ? 2775 : 1875
+        let maxWidth = referenceWidth - 2 * GreetingsBadgeRenderer.cardEdgeClearance
+        func fits(_ inches: CGFloat) -> Bool {
+            let fontSize = GreetingsGeometry.bigWordFontSize(forLetterHeight: inches * GreetingsSizing.pxPerInch)
+            let g = GreetingsGeometry(word: word, scriptText: scriptText, fontName: GreetingsGeometry.bigWordFontName,
+                                      bigWordFontSize: fontSize, scriptFontSize: scriptPx, isLandscape: isLandscape, printScale: 1.0)
+            return g.estimatedBadgeSize().width <= maxWidth
+        }
+        let lo0 = GreetingsSizing.bigMinInches, hi0 = GreetingsSizing.bigMaxInches
+        var result: CGFloat
+        if fits(hi0) { result = hi0 }
+        else if !fits(lo0) { result = lo0 }
+        else {
+            var lo = lo0, hi = hi0
+            for _ in 0..<14 {
+                let mid = (lo + hi) / 2
+                if fits(mid) { lo = mid } else { hi = mid }
+            }
+            result = lo
+        }
+        if Self.fitMaxCache.count > 60 { Self.fitMaxCache.removeAll() }
+        Self.fitMaxCache[key] = result
+        return result
+    }
+
+    var bigWordSliderInches: CGFloat {
+        let v = bigWordHeightInches ?? (bannerIsLegacy ? GreetingsSizing.bigLegacyInches : GreetingsSizing.bigDefaultInches)
+        return min(max(v, GreetingsSizing.bigMinInches), GreetingsSizing.bigMaxInches)
     }
 }
 
@@ -529,5 +683,15 @@ struct GreetingsGeometry {
             fontSize *= maxBadgeWidth / badgeWidth
         }
         return max(8, fontSize)
+    }
+}
+
+extension Color {
+    // A stable string for this color, used to tell when a cached render is out
+    // of date.
+    var hexKey: String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return String(format: "%02X%02X%02X", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
     }
 }

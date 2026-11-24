@@ -284,6 +284,19 @@ Deno.serve(async (req) => {
         { onConflict: "device_uuid" },
       );
     }
+    // Another account's card with this id must never get an order from this one
+    // (the upsert below ignores an existing row, so the order would attach to
+    // someone else's card). Practically only when a draft folder was copied from
+    // another account. Refuse before anything is created or charged.
+    const { data: existingCard } = await supabase
+      .from("cards")
+      .select("sender_id")
+      .eq("id", cardID)
+      .maybeSingle();
+    if (existingCard && existingCard.sender_id !== user.id) {
+      console.error("create-postcard-payment-intent: card id already belongs to another account:", cardID);
+      return json({ error: "card_id_taken" }, 409);
+    }
     const { error: cardUpsertError } = await supabase
       .from("cards")
       .upsert(

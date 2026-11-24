@@ -18,6 +18,9 @@ struct PostcardPaymentSheet: View {
     let price: PostcardPriceOption
     /// The baked card front (the same image the Send Options preview shows).
     var frontImage: UIImage? = nil
+    /// The server says another account already owns this card's id (before any charge).
+    /// The caller closes this sheet, gives the draft a new id and asks the user to retry.
+    var onCardIDTaken: () -> Void = {}
     var onComplete: (_ success: Bool, _ orderID: String?) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -293,6 +296,8 @@ struct PostcardPaymentSheet: View {
             sheet.present(from: presenter) { result in
                 Task { await handlePaymentResult(result) }
             }
+        } catch PostcardOrderServiceError.cardIDTaken {
+            onCardIDTaken()
         } catch {
             intentErrorMessage = error.localizedDescription
         }

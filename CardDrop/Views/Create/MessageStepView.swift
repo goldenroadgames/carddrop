@@ -16,6 +16,8 @@ struct MessageStepView: View {
 
     @FocusState private var focus: MessageField?
     @State private var isModerating = false
+    // The font a switch was refused for (its message wouldn't fit): shows the dialog.
+    @State private var refusedFont: CardbackMessageFont? = nil
     @State private var flaggedCategories: [String] = []
     @State private var flaggedWarning: String? = nil
     @State private var flaggedFields: [FlaggedField] = []
@@ -35,44 +37,6 @@ struct MessageStepView: View {
 
     private var usedContactPickerForTo: Bool {
         contactPickedNickname != nil && contactPickedNickname == draft.recipientNickname
-    }
-
-    // Keyboard-dismiss control, top-trailing of the keyboard itself — shown
-    // regardless of which of the three fields (message, To, From) raised
-    // it, since this is attached to the step's shared ancestor rather than
-    // any one field. Split out as its own @ToolbarContentBuilder (rather
-    // than inline in .toolbar { }) so the iOS 26 Liquid Glass opt-out below
-    // can be applied — same reasoning/pattern as toolbarPillItem() in
-    // ToolbarPillButton.swift, which sharedBackgroundVisibility(.hidden)
-    // requires being a ToolbarContent-level modifier, not something our
-    // custom blue-circle button view can apply to itself.
-    @ToolbarContentBuilder
-    private var keyboardDismissToolbarContent: some ToolbarContent {
-        if #available(iOS 26.0, *) {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                keyboardDismissButton
-            }
-            .sharedBackgroundVisibility(.hidden)
-        } else {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                keyboardDismissButton
-            }
-        }
-    }
-
-    private var keyboardDismissButton: some View {
-        Button {
-            focus = nil
-        } label: {
-            Image(systemName: "keyboard.chevron.compact.down")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(.white)
-                .frame(width: 38, height: 38)
-                .background(Color.brandBlue)
-                .clipShape(Circle())
-        }
     }
 
     private static let phraseCategories = ["All", "Basic", "Romantic", "Quirky"]
@@ -119,25 +83,57 @@ struct MessageStepView: View {
                         .textCase(.uppercase)
 
                     SlidingTogglePill(
-                        options: [(CardbackMessageFont.print, "Print"), (.script, "Script")],
+                        options: [(CardbackMessageFont.script, "Script"), (.print, "Print")],
                         selection: draft.messageFont,
                         weight: .semibold
                     ) { option in
                         // Switching fonts changes the metrics — refuse if the
                         // current message wouldn't fit in both sizes with it.
-                        if MessageLayout.measure(draft.message, font: option).fits {
+                        if MessageLayout.measure(draft.message, font: option, scale: draft.messageFontScale).fits {
                             draft.messageFont = option
+                        } else {
+                            refusedFont = option
                         }
                     }
                     .frame(width: 150)
 
                     Spacer()
-                    let fillPercent = Int((MessageLayout.measure(draft.message, font: draft.messageFont).fill * 100).rounded())
+                    let fillPercent = Int((MessageLayout.measure(draft.message, font: draft.messageFont, scale: draft.messageFontScale).fill * 100).rounded())
                     Text("\(fillPercent)% full")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(fillPercent >= 100 || draft.message.count >= 525 ? .red : .secondary)
                 }
                 .padding(.top, 4)
+
+                // Font size: smaller fits a longer message, bigger fills a short one.
+                // A size the current message wouldn't fit is refused.
+                HStack(spacing: 10) {
+                    Text("Font size")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                        .textCase(.uppercase)
+                    Slider(
+                        value: Binding(
+                            get: { Double(draft.messageFontScale) },
+                            set: { newValue in
+                                let target = CGFloat(newValue)
+                                let current = draft.messageFontScale
+                                if target <= current || MessageLayout.measure(draft.message, font: draft.messageFont, scale: target).fits {
+                                    draft.messageFontScale = target
+                                } else {
+                                    // Grow only as far as the message still fits.
+                                    var lo = current, hi = target
+                                    for _ in 0..<12 {
+                                        let mid = (lo + hi) / 2
+                                        if MessageLayout.measure(draft.message, font: draft.messageFont, scale: mid).fits { lo = mid } else { hi = mid }
+                                    }
+                                    draft.messageFontScale = lo
+                                }
+                            }
+                        ),
+                        in: Double(MessagePolygon.scaleMin)...Double(MessagePolygon.scaleMax)
+                    )
+                }
 
                 ZStack(alignment: .topLeading) {
                     if draft.message.isEmpty {
@@ -163,7 +159,7 @@ struct MessageStepView: View {
                             // card sizes' polygons. Deleting is always allowed
                             // (an old draft may already overflow).
                             let font = draft.messageFont
-                            if accepted.count > old.count, !MessageLayout.measure(accepted, font: font).fits {
+                            if accepted.count > old.count, !MessageLayout.measure(accepted, font: font, scale: draft.messageFontScale).fits {
                                 if accepted.count - old.count == 1 {
                                     accepted = old
                                 } else {
@@ -171,7 +167,7 @@ struct MessageStepView: View {
                                     var lo = 0, hi = accepted.count
                                     while lo < hi {
                                         let mid = (lo + hi + 1) / 2
-                                        if MessageLayout.measure(String(accepted.prefix(mid)), font: font).fits { lo = mid } else { hi = mid - 1 }
+                                        if MessageLayout.measure(String(accepted.prefix(mid)), font: font, scale: draft.messageFontScale).fits { lo = mid } else { hi = mid - 1 }
                                     }
                                     accepted = String(accepted.prefix(lo))
                                 }
@@ -190,14 +186,6 @@ struct MessageStepView: View {
         .padding(.horizontal)
         .padding(.top, 5 - 15 + 5)
         .padding(.bottom, 0)
-        // Keyboard-dismiss control, top-trailing of the keyboard itself —
-        // attached here (the whole step's shared ancestor) rather than on
-        // any one field, so it shows and dismisses the keyboard uniformly
-        // regardless of which of the three fields (message, To, From) is
-        // what raised it.
-        .toolbar {
-            keyboardDismissToolbarContent
-        }
         .task {
             if greetings.isEmpty {
                 greetings = await CardBackContentService.fetchGreetings()
@@ -232,11 +220,7 @@ struct MessageStepView: View {
                 Button {
                     focus = nil
 
-                    let recipientMissing = draft.recipientNickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    let senderMissing = draft.senderNickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    draft.showRecipientNicknameError = recipientMissing
-                    draft.showSenderNicknameError = senderMissing
-                    guard !recipientMissing && !senderMissing else { return }
+                    // From and To are both optional (may be left blank).
 
                     if draft.moderationState == .passed {
                         onNext()
@@ -281,6 +265,45 @@ struct MessageStepView: View {
             .padding(.top, 12)
             .background(Color(uiColor: .systemBackground))
         }
+        .overlay {
+            // Custom dialog (matches the app's other message dialogs). Tapping
+            // anywhere, or OK, dismisses it.
+            if let font = refusedFont {
+                ZStack {
+                    Color.black.opacity(0.35).ignoresSafeArea()
+                    VStack(spacing: 12) {
+                        Text("\(font == .script ? "Script" : "Print") font needs more space")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .multilineTextAlignment(.center)
+                        Text("Shorten your message or stick with \(font == .script ? "Print" : "Script").")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundColor(.primary)
+                            .multilineTextAlignment(.center)
+                        Button {
+                            refusedFont = nil
+                        } label: {
+                            Text("OK")
+                                .font(.system(size: 17, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Color.brandBlue)
+                                .foregroundColor(.white)
+                                .cornerRadius(999)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 4)
+                    }
+                    .padding(24)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    .padding(.horizontal, 48)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { refusedFont = nil }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: refusedFont)
         // Hard block — sexual, violence, self-harm, harassment (no override)
         .alert("Content Not Allowed", isPresented: $showHardBlockAlert) {
             // OK sends the person to the lowest step holding a flagged field.
@@ -298,6 +321,9 @@ struct MessageStepView: View {
             Text("We can't check your content right now. Please try again in a moment.")
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        // Hide-keyboard button whenever the keyboard is up, whichever of the
+        // three fields (message, To, From) raised it.
+        .keyboardDismissButton()
     }
 
     // The check below runs over all user-typed text on the card, not just this
@@ -389,10 +415,9 @@ struct MessageStepView: View {
                         .padding(.vertical, 6)
                         .overlay(
                             RoundedRectangle(cornerRadius: 6)
-                                .stroke(draft.showRecipientNicknameError ? Color.red : Color(.systemGray4), lineWidth: draft.showRecipientNicknameError ? 1.5 : 1)
+                                .stroke(Color(.systemGray4), lineWidth: 1)
                         )
                         .focused($focus, equals: .recipientNickname)
-                        .onChange(of: draft.recipientNickname) { _, _ in draft.showRecipientNicknameError = false }
                 }
                 .frame(maxWidth: .infinity)
 
@@ -526,7 +551,12 @@ struct CompactSegmentedControl: View {
 private struct LiveBackPreview: View {
     @ObservedObject var draft: PostcardDraft
 
-    private let nativeSize = CGSize(width: 2700, height: 1800)
+    // Tap the preview to flip between the 4x6 and the 6x9 back. Both are 3:2, so the
+    // preview keeps the same shape.
+    @State private var showing6x9 = false
+    private var nativeSize: CGSize {
+        showing6x9 ? CGSize(width: 4050, height: 2700) : CGSize(width: 2700, height: 1800)
+    }
 
     @State private var qr1Image: UIImage?
     @State private var qr2Image: UIImage?
@@ -534,14 +564,33 @@ private struct LiveBackPreview: View {
     var body: some View {
         GeometryReader { geo in
             let scale = geo.size.width / nativeSize.width
-            PostcardBackCanvas(draft: draft, size: nativeSize, qr1Image: qr1Image, qr2Image: qr2Image)
-                .frame(width: nativeSize.width, height: nativeSize.height)
-                .scaleEffect(scale)
-                .frame(width: geo.size.width, height: geo.size.height)
-                .compositingGroup()
-                .shadow(color: .black.opacity(0.25), radius: 12, x: 0, y: 6)
+            Group {
+                if showing6x9 {
+                    PostcardBackCanvas6x9(draft: draft, size: nativeSize, qr1Image: qr1Image, qr2Image: qr2Image)
+                } else {
+                    PostcardBackCanvas(draft: draft, size: nativeSize, qr1Image: qr1Image, qr2Image: qr2Image)
+                }
+            }
+            .frame(width: nativeSize.width, height: nativeSize.height)
+            .scaleEffect(scale)
+            .frame(width: geo.size.width, height: geo.size.height)
+            // Pale gray block letters at the very top of the thumbnail, centered, well above
+            // the address zone (a gray rectangle on the digital preview). Not printed.
+            .overlay(alignment: .top) {
+                Text(showing6x9 ? "6x9 - tap for 4x6" : "4x6 - tap for 6x9")
+                    .font(.system(size: geo.size.width * 0.0425, weight: .heavy))
+                    .foregroundColor(Color.gray.opacity(0.5))
+                    .lineLimit(1)
+                    .padding(.top, geo.size.height * 0.015)
+                    .frame(maxWidth: .infinity)
+                    .allowsHitTesting(false)
+            }
+            .compositingGroup()
+            .shadow(color: .black.opacity(0.25), radius: 12, x: 0, y: 6)
+            .contentShape(Rectangle())
+            .onTapGesture { showing6x9.toggle() }
         }
-        .aspectRatio(nativeSize.width / nativeSize.height, contentMode: .fit)
+        .aspectRatio(2700.0 / 1800.0, contentMode: .fit)
         .task(id: draft.backMessageQRContent) {
             let qr1Content = draft.includeBackMessageQR && !draft.backMessageQRContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? draft.backMessageQRContent

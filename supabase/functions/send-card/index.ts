@@ -41,13 +41,22 @@ Deno.serve(async (req) => {
       }
     }
 
+    // The card id is the table's primary key, so another account's card with
+    // this id must never be overwritten by the upsert below (it would take over
+    // that card). Practically only happens when a draft folder was copied from
+    // another account. Refuse and write nothing (checked first, so another
+    // account's deleted or reported card is not revealed either).
     // A deleted card is a tombstone: re-sending it would refill the blanked
     // row (the upsert below) while deleted_at stays set.
     const { data: existingCard } = await supabase
       .from("cards")
-      .select("deleted_at, reported_at, legal_hold")
+      .select("sender_id, deleted_at, reported_at, legal_hold")
       .eq("id", cardID)
       .maybeSingle();
+    if (existingCard && existingCard.sender_id !== user.id) {
+      console.error("send-card: card id already belongs to another account:", cardID);
+      return json({ error: "card_id_taken" }, 409);
+    }
     if (existingCard?.deleted_at) return json({ error: "card_deleted" }, 410);
     // A reported card is locked: no resending it.
     if (existingCard?.reported_at || existingCard?.legal_hold) return json({ error: "card_unavailable" }, 403);

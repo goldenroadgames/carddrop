@@ -44,17 +44,7 @@ extension PostcardDraft {
             if greeting.haloEnabled {
                 attributes.append("Halo")
             }
-            // Rendered as badgeColorChoice.color.opacity(backgroundOpacity)
-            // (see PostcardFrontCanvas) — badgeColorChoice itself can be
-            // .transparent (always fully see-through regardless of the
-            // opacity slider), so that has to be checked first.
-            if greeting.badgeColorChoice == .transparent || greeting.backgroundOpacity == 0 {
-                attributes.append("Transparent Background")
-            } else if greeting.backgroundOpacity == 1 {
-                attributes.append("Solid \(greeting.badgeColorChoice.rawValue.capitalized) Background")
-            } else {
-                attributes.append("Semi-Transparent \(greeting.badgeColorChoice.rawValue.capitalized) Background")
-            }
+            attributes.append("Transparent Background")
             features.append("Greetings: \(attributes.joined(separator: ", "))")
         }
 
@@ -76,6 +66,10 @@ extension PostcardDraft {
 
         if !burstOverlays.isEmpty {
             features.append("Burst Caption")
+        }
+
+        if !emojiGroups.isEmpty {
+            features.append("Emoji Wand")
         }
 
         // This describes the FRONT design only — matches the actual

@@ -2,6 +2,43 @@ import SwiftUI
 
 // MARK: - QR overlay snapshot
 
+struct EmojiGroupSnapshot: Codable {
+    struct Item: Codable {
+        var emoji: String
+        var offX, offY: Double
+        var size: Double
+        var rotation: Double
+    }
+    var id: UUID
+    var centerX, centerY: Double
+    var scale: Double
+    var items: [Item]
+    var kind: String?          // Optional for backward-compatible decode
+
+    init(_ group: EmojiGroup) {
+        id      = group.id
+        centerX = group.center.x
+        centerY = group.center.y
+        scale   = group.scale
+        kind    = group.kind.rawValue
+        items   = group.items.map {
+            Item(emoji: $0.emoji, offX: $0.offset.x, offY: $0.offset.y, size: $0.size, rotation: $0.rotation)
+        }
+    }
+
+    var toEmojiGroup: EmojiGroup {
+        EmojiGroup(
+            id: id,
+            items: items.map {
+                EmojiItem(emoji: $0.emoji, offset: CGPoint(x: $0.offX, y: $0.offY),
+                          size: $0.size, rotation: $0.rotation)
+            },
+            center: CGPoint(x: centerX, y: centerY),
+            scale: scale,
+            kind: EmojiWandMode(rawValue: kind ?? "") ?? .single)
+    }
+}
+
 struct QROverlaySnapshot: Codable {
     var id: UUID
     var content: String
@@ -47,8 +84,10 @@ struct TextOverlaySnapshot: Codable {
     var borderEnabled: Bool?       // Optional for backward-compatible decode
     var haloColorRaw: String?      // Legacy (old halo swatch); decoded only, no longer written
     var haloEnabled: Bool?         // Optional for backward-compatible decode
+    var haloChoiceRaw: String?     // Optional for backward-compatible decode
     var borderUsesFontColor: Bool? // Optional for backward-compatible decode
     var widthAutoFit: Bool?        // Optional for backward-compatible decode
+    var arc: Double?               // Optional for backward-compatible decode
 
     init(_ overlay: TextOverlay) {
         id            = overlay.id
@@ -67,8 +106,10 @@ struct TextOverlaySnapshot: Codable {
         isItalic      = overlay.isItalic
         borderEnabled = overlay.borderEnabled
         haloEnabled   = overlay.haloEnabled
+        haloChoiceRaw = overlay.haloChoice.rawValue
         borderUsesFontColor = overlay.borderUsesFontColor
         widthAutoFit  = overlay.widthAutoFit
+        arc           = overlay.arc
 
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         UIColor(overlay.textColor).getRed(&r, green: &g, blue: &b, alpha: &a)
@@ -98,7 +139,9 @@ struct TextOverlaySnapshot: Codable {
         // Older drafts stored a halo swatch instead: any real color -> on,
         // none/transparent/absent -> off.
         o.haloEnabled      = haloEnabled ?? (haloColorRaw.map { $0 != "transparent" } ?? false)
+        o.haloChoice       = haloChoiceRaw.flatMap { TextOverlay.HaloChoice(rawValue: $0) } ?? .auto
         o.widthAutoFit     = widthAutoFit ?? false
+        o.arc              = arc ?? 0
         return o
     }
 }
@@ -148,6 +191,19 @@ struct GreetingsOverlaySnapshot: Codable {
     var badgeColorChoiceRaw: String?    // Optional for backward-compatible decode
     var scriptColorChoiceRaw: String?   // Optional for backward-compatible decode
     var haloEnabled: Bool?               // Optional for backward-compatible decode
+    var haloChoiceRaw: String?           // Optional for backward-compatible decode; nil = auto
+    var scriptCustomColorRGB: [Double]?  // Optional for backward-compatible decode; nil = none
+    var customColorRGB: [Double]?        // Optional for backward-compatible decode
+    var customDropRaw: String?           // Optional for backward-compatible decode
+    var scriptSizePt: Double?            // Optional for backward-compatible decode; nil = untouched
+    var bigWordHeightInches: Double?     // Optional for backward-compatible decode; nil = untouched
+    var scriptOffsetX: Double?           // Optional for backward-compatible decode; nil = 0
+    var scriptOffsetY: Double?
+    var bigWordOffsetX: Double?
+    var bigWordOffsetY: Double?
+    var groupOffsetX: Double?            // nil = 0
+    var groupOffsetY: Double?
+    var bannerIsLegacy: Bool?            // nil = saved before the size sliders existed, so keep its old banner size
 
     init(_ overlay: GreetingsOverlay) {
         id                   = overlay.id
@@ -159,18 +215,48 @@ struct GreetingsOverlaySnapshot: Codable {
         badgeColorChoiceRaw  = overlay.badgeColorChoice.rawValue
         scriptColorChoiceRaw = overlay.scriptColorChoice?.rawValue
         haloEnabled          = overlay.haloEnabled
+        haloChoiceRaw        = overlay.haloChoice.rawValue
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(overlay.customColor).getRed(&r, green: &g, blue: &b, alpha: &a)
+        customColorRGB       = [Double(r), Double(g), Double(b)]
+        customDropRaw        = overlay.customDrop?.rawValue
+        if let sc = overlay.scriptCustomColor {
+            var sr: CGFloat = 0, sg: CGFloat = 0, sb: CGFloat = 0, sa: CGFloat = 0
+            UIColor(sc).getRed(&sr, green: &sg, blue: &sb, alpha: &sa)
+            scriptCustomColorRGB = [Double(sr), Double(sg), Double(sb)]
+        } else { scriptCustomColorRGB = nil }
+        scriptSizePt         = overlay.scriptSizePt.map { Double($0) }
+        bigWordHeightInches  = overlay.bigWordHeightInches.map { Double($0) }
+        bannerIsLegacy       = overlay.bannerIsLegacy
+        scriptOffsetX        = Double(overlay.scriptOffset.width)
+        scriptOffsetY        = Double(overlay.scriptOffset.height)
+        bigWordOffsetX       = Double(overlay.bigWordOffset.width)
+        bigWordOffsetY       = Double(overlay.bigWordOffset.height)
+        groupOffsetX         = Double(overlay.groupOffset.width)
+        groupOffsetY         = Double(overlay.groupOffset.height)
     }
 
     var toGreetingsOverlay: GreetingsOverlay {
         var o = GreetingsOverlay(presetID: presetID)
         o.id                = id
         o.word              = word
-        o.fixedPosition     = fixedPositionRaw.flatMap { GreetingsFixedPosition(rawValue: $0) } ?? .center
+        // "tiltFill" was the removed Corner position: it opens as Tilt.
+        o.fixedPosition     = fixedPositionRaw == "tiltFill" ? .left : (fixedPositionRaw.flatMap { GreetingsFixedPosition(rawValue: $0) } ?? .center)
         o.backgroundOpacity = backgroundOpacity.map { CGFloat($0) } ?? 1.0
         o.scriptText        = scriptText ?? "greetings from"
         o.badgeColorChoice  = badgeColorChoiceRaw.flatMap { GreetingsBadgeColor(rawValue: $0) } ?? .blue
         o.scriptColorChoice = scriptColorChoiceRaw.flatMap { GreetingsScriptColor(rawValue: $0) } ?? .yellow
         o.haloEnabled       = haloEnabled ?? false
+        o.haloChoice        = haloChoiceRaw.flatMap { TextOverlay.HaloChoice(rawValue: $0) } ?? .auto
+        if let c = customColorRGB, c.count == 3 { o.customColor = Color(red: c[0], green: c[1], blue: c[2]) }
+        if let c = scriptCustomColorRGB, c.count == 3 { o.scriptCustomColor = Color(red: c[0], green: c[1], blue: c[2]) }
+        o.customDrop = customDropRaw.flatMap { GreetingsDropChoice(rawValue: $0) }
+        o.scriptSizePt = scriptSizePt.map { CGFloat($0) }
+        o.bigWordHeightInches = bigWordHeightInches.map { CGFloat($0) }
+        o.bannerIsLegacy = bannerIsLegacy ?? true
+        o.scriptOffset = CGSize(width: CGFloat(scriptOffsetX ?? 0), height: CGFloat(scriptOffsetY ?? 0))
+        o.bigWordOffset = CGSize(width: CGFloat(bigWordOffsetX ?? 0), height: CGFloat(bigWordOffsetY ?? 0))
+        o.groupOffset = CGSize(width: CGFloat(groupOffsetX ?? 0), height: CGFloat(groupOffsetY ?? 0))
         return o
     }
 }
@@ -201,8 +287,8 @@ struct PostcardDraftSnapshot: Identifiable, Codable {
     var filterRawValue: String
     var borderStyle: String
     var canvasBackgroundColorRaw: String?  // Optional for backward-compatible decode
-    var photoMirrorEnabled: Bool?          // Optional for backward-compatible decode
     var messageFontRaw: String?            // Optional for backward-compatible decode
+    var messageFontScale: Double?          // Optional for backward-compatible decode; nil = saved at the old (smaller) size
     var borderText: String
     var borderFontName: String
     var borderTextR, borderTextG, borderTextB: Double
@@ -212,6 +298,7 @@ struct PostcardDraftSnapshot: Identifiable, Codable {
     var burstOverlays: [BurstCaptionOverlaySnapshot]?   // Optional for backward-compatible decode
     var greetingsOverlays: [GreetingsOverlaySnapshot]?  // Optional for backward-compatible decode
     var qrOverlays: [QROverlaySnapshot]
+    var emojiGroups: [EmojiGroupSnapshot]?              // Optional for backward-compatible decode
 
     // Back of card
     var message: String
@@ -278,8 +365,8 @@ struct PostcardDraftSnapshot: Identifiable, Codable {
         filterRawValue         = draft.filter.rawValue
         borderStyle    = draft.border.rawValue
         canvasBackgroundColorRaw = draft.canvasBackgroundColor.rawValue
-        photoMirrorEnabled = draft.photoMirrorEnabled
         messageFontRaw = draft.messageFont.rawValue
+        messageFontScale = Double(draft.messageFontScale)
         borderText     = draft.borderText
         borderFontName = draft.borderFontName
         var bR: CGFloat = 0, bG: CGFloat = 0, bB: CGFloat = 0, bA: CGFloat = 0
@@ -289,6 +376,7 @@ struct PostcardDraftSnapshot: Identifiable, Codable {
         burstOverlays          = draft.burstOverlays.map { BurstCaptionOverlaySnapshot($0) }
         greetingsOverlays      = draft.greetingsOverlays.map { GreetingsOverlaySnapshot($0) }
         qrOverlays             = draft.qrOverlays.map { QROverlaySnapshot($0) }
+        emojiGroups            = draft.emojiGroups.map { EmojiGroupSnapshot($0) }
 
         message          = draft.message
         senderNickname   = draft.senderNickname
@@ -347,8 +435,9 @@ struct PostcardDraftSnapshot: Identifiable, Codable {
         d.decorativePresetID = decorativePresetID
         d.border          = PostcardBorder(rawValue: borderStyle) ?? .fullBleed
         d.canvasBackgroundColor = CanvasBackgroundColor(rawValue: canvasBackgroundColorRaw ?? "") ?? .white
-        d.photoMirrorEnabled = photoMirrorEnabled ?? true
         d.messageFont = CardbackMessageFont(rawValue: messageFontRaw ?? "") ?? .print
+        // Drafts saved before the slider existed keep the smaller size they were written at.
+        d.messageFontScale = messageFontScale.map { CGFloat($0) } ?? MessagePolygon.scaleLegacy
         d.borderText      = borderText
         d.borderFontName  = borderFontName
         d.borderTextColor = Color(red: borderTextR, green: borderTextG, blue: borderTextB)
@@ -356,6 +445,7 @@ struct PostcardDraftSnapshot: Identifiable, Codable {
         d.burstOverlays     = (burstOverlays ?? []).map { $0.toBurstCaptionOverlay }
         d.greetingsOverlays = (greetingsOverlays ?? []).map { $0.toGreetingsOverlay }
         d.qrOverlays        = qrOverlays.map { $0.toQROverlay }
+        d.emojiGroups       = (emojiGroups ?? []).map { $0.toEmojiGroup }
         d.message          = message
         d.senderNickname    = senderNickname ?? ""
         d.recipientNickname = recipientNickname ?? ""

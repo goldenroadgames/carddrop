@@ -11,23 +11,26 @@ struct QROverlay: Identifiable {
     var content: String = QROverlay.defaultContent
     var normalizedPosition: CGPoint = CGPoint(x: 0.25, y: 0.75)
 
-    /// Fixed size: ~0.75" on a 6x4 physical card (0.75/4 ≈ 0.19 of short dimension)
-    static let fixedNormalizedSize: CGFloat = 0.19
+    /// Fixed print size: 225 px (0.75in at 300 dpi) on both the 4x6 and the 6x9. As a share of the
+    /// 6x9-shaped front canvas (1875 px on its short side, which the editor mirrors) that is 225/1875.
+    /// The 4x6 print canvas is smaller (1275 px), so its export passes 225/1275 instead
+    /// (see PostcardFrontCanvas.qrSizeFraction).
+    static let fixedNormalizedSize: CGFloat = 225.0 / 1875.0
 
     static let defaultContent = "CardDrop - the OG Personal Messenger"
 
     // The front print canvas is always baked at a fixed 300 DPI (see
-    // CardRenderer.frontLongSideBleed / frontShortSideBleed), so 3/8" is a
-    // constant number of print-canvas points regardless of card size —
+    // CardRenderer.frontLongSideBleed / frontShortSideBleed), so 1/2" from the
+    // bleed edge (1/4" inside the safe zone) is a constant number of print-canvas points regardless of card size —
     // converting through printCanvasSize/canvasSize's ratio lands it in
     // whatever canvasSize's own point space is (editor or print), same
     // approach as TextOverlayItemView's safeInset.
     private static func insetPoints(canvasSize: CGSize, printCanvasSize: CGSize) -> CGFloat {
         guard printCanvasSize.width > 0 else { return 8 }
-        return (0.375 * 300) * (canvasSize.width / printCanvasSize.width)
+        return (0.5 * 300) * (canvasSize.width / printCanvasSize.width)
     }
 
-    /// Snaps normalizedPosition to the nearest corner given the canvas size, inset 3/8" from each edge.
+    /// Snaps normalizedPosition to the nearest corner given the canvas size, inset 1/4" from each edge.
     mutating func snapToNearestCorner(canvasSize: CGSize, printCanvasSize: CGSize) {
         let size = QROverlay.fixedNormalizedSize * min(canvasSize.width, canvasSize.height)
         let pad = Self.insetPoints(canvasSize: canvasSize, printCanvasSize: printCanvasSize)
@@ -149,24 +152,65 @@ struct TextOverlay: Identifiable {
     // container it adds nothing. Its color isn't chosen: see haloColor.
     var haloEnabled: Bool = true
 
-    // Black for most text colors, white when the text is very dark (Rec. 601
-    // luma below this cutoff) — tune here.
-    private static let haloWhiteBelowLuma: CGFloat = 0.2
-    var haloColor: Color {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(textColor).getRed(&r, green: &g, blue: &b, alpha: &a)
-        let luma = 0.299 * r + 0.587 * g + 0.114 * b
-        return luma < Self.haloWhiteBelowLuma ? .white : .black
+    // Which color the halo uses while it's on: picked automatically from the
+    // text color (.auto, the default), or fixed black / white.
+    enum HaloChoice: String { case auto, black, white }
+    var haloChoice: HaloChoice = .auto
+
+    // The Halo button is a roundabout of three: black -> white -> off -> black.
+    // A new caption starts on .auto (black, or white behind
+    // very dark text), which behaves as whichever of black / white it resolves to.
+    mutating func cycleHalo() {
+        if !haloEnabled {
+            haloEnabled = true
+            haloChoice = .black
+            return
+        }
+        if haloIsWhite {
+            haloEnabled = false           // white -> off
+            haloChoice = .auto
+        } else {
+            haloChoice = .white           // black -> white
+        }
     }
 
+    // Whether the halo being drawn (when on) is white.
+    var haloIsWhite: Bool {
+        switch haloChoice {
+        case .black: return false
+        case .white: return true
+        case .auto:
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            UIColor(textColor).getRed(&r, green: &g, blue: &b, alpha: &a)
+            return 0.299 * r + 0.587 * g + 0.114 * b < Self.haloWhiteBelowLuma
+        }
+    }
+
+    // Auto: black for most text colors, white when the text is very dark
+    // (Rec. 601 luma below this cutoff) — tune here.
+    private static let haloWhiteBelowLuma: CGFloat = 0.2
+    var haloColor: Color { haloIsWhite ? .white : .black }
+
     static let availableFonts: [(name: String, displayName: String)] = [
-        ("Georgia",            "Georgia"),
-        ("HelveticaNeue",      "Helvetica"),
-        ("Futura-Medium",      "Futura"),
-        ("AmericanTypewriter", "Typewriter"),
+        ("Georgia",              "Georgia"),
+        ("HelveticaNeue",        "Helvetica"),
+        ("AmericanTypewriter",   "Typewriter"),
+        // Fonts bundled in the app (registered at launch). Mostly
+        // single-weight, so Bold / Italic have little or no effect on them
+        // (see resolvedFontName).
+        ("LobsterTwo",           "Lobster"),
+        ("DancingScript-Regular", "Dancing"),
+        ("BowlbyOneSC-Regular",  "Bowlby"),
+        ("Caveat-SemiBold",      "Caveat"),
+        ("SpecialElite-Regular", "Elite"),
+        ("Futura-Medium",        "Futura"),
+        ("Bangers-Regular",      "Bangers"),
     ]
 
     var rotation: Double = 0            // degrees
+    // Text arc, containerless captions only: -100...100, 0 = straight,
+    // positive bows up, negative curves down (see ArcTextView.swift).
+    var arc: Double = 0
     var isBold:   Bool   = false
     var isItalic: Bool   = false
 
@@ -187,6 +231,14 @@ struct TextOverlay: Identifiable {
             if bold && italic { return "Futura-BoldOblique" }
             if bold           { return "Futura-Bold" }
             if italic         { return "Futura-MediumItalic" }
+        case "LobsterTwo":
+            if bold && italic { return "LobsterTwo-BoldItalic" }
+            if bold           { return "LobsterTwo-Bold" }
+            if italic         { return "LobsterTwo-Italic" }
+        case "DancingScript-Regular":
+            if bold           { return "DancingScript-Bold" }
+        case "Caveat-SemiBold", "SpecialElite-Regular", "BowlbyOneSC-Regular", "Bangers-Regular":
+            break   // single weight: nothing to switch to
         default:
             return TextOverlay.resolvedFontName(base: "HelveticaNeue", bold: bold, italic: italic)
         }
@@ -213,7 +265,7 @@ struct TextOverlay: Identifiable {
 
     // Wrapped text height at boxWidth (already-scaled units).
     func measuredTextHeight(boxWidth: CGFloat, scale: CGFloat) -> CGFloat {
-        let size = min(fontSize, 48) * scale
+        let size = min(fontSize, 60) * scale
         let font = UIFont(name: resolvedFontName, size: size) ?? UIFont.systemFont(ofSize: size)
         let bounding = ((text.isEmpty ? " " : text) as NSString).boundingRect(
             with: CGSize(width: boxWidth, height: .greatestFiniteMagnitude),
@@ -260,9 +312,25 @@ struct TextOverlay: Identifiable {
     // slider's own range is unchanged. Measured in editor points at
     // canvasWidth, matching how normalizedWidth is later scaled. No-op for
     // blank text or legacy overlays with no canvasWidth.
+    // Extra room, as a fraction of the font size, added to a measured line so
+    // slanted / display fonts (Bangers, Bowlby...) whose last letter reaches
+    // past its advance width aren't clipped at the right edge.
+    private static let fitOverhangFraction: CGFloat = 0.25
+
+    // Growing the font (or switching font / bold / italic) on a caption the
+    // user has sized by hand: with no hard line breaks, widen it just enough
+    // to keep the text on one line, up to the same max as autoFitWidth().
+    // Only ever widens, so a width set by hand is never narrowed.
+    mutating func widenToFit() {
+        guard !text.contains(where: \.isNewline) else { return }
+        let before = normalizedWidth
+        autoFitWidth()
+        if normalizedWidth < before { normalizedWidth = before }
+    }
+
     mutating func autoFitWidth() {
         guard !text.isEmpty, canvasWidth > 0 else { return }
-        let size = min(fontSize, 48)
+        let size = min(fontSize, 60)
         let font = UIFont(name: resolvedFontName, size: size) ?? UIFont.systemFont(ofSize: size)
         let widest = text.components(separatedBy: .newlines)
             .map { ($0 as NSString).size(withAttributes: [.font: font]).width }
@@ -270,14 +338,29 @@ struct TextOverlay: Identifiable {
         let pad: CGFloat
         switch bgStyle {
         case .thought:                  pad = 2 + 2
-        case .box, .speech, .rectangle: pad = 12
+        case .box:                      pad = 18   // pill: extra side room for its round ends
+        case .speech, .rectangle:       pad = 12
         case .none:                     pad = 5
         }
-        let fitted = ceil(widest) + 2
+        let fitted = ceil(widest) + 2 + size * Self.fitOverhangFraction
         // Whole bubble (text + fixed pad + proportional extra) stays within 0.66.
         let maxText = (0.66 * canvasWidth - 2 * pad) / (1 + 2 * Self.bubbleExtraFactors(for: bgStyle).h)
         let minText = min(0.92, 80 / canvasWidth) * canvasWidth
         normalizedWidth = max(minText, min(fitted, maxText)) / canvasWidth
+    }
+
+    // Narrowest normalizedWidth at which the longest line fits on one line
+    // (no wrapping), using the same measurement as autoFitWidth(). The Width
+    // slider caps at this so widening past it snaps back instead of adding
+    // empty space. nil for blank text or legacy overlays with no canvasWidth.
+    func fittedWidthFraction() -> CGFloat? {
+        guard !text.isEmpty, canvasWidth > 0 else { return nil }
+        let size = min(fontSize, 60)
+        let font = UIFont(name: resolvedFontName, size: size) ?? UIFont.systemFont(ofSize: size)
+        let widest = text.components(separatedBy: .newlines)
+            .map { ($0 as NSString).size(withAttributes: [.font: font]).width }
+            .max() ?? 0
+        return (ceil(widest) + 2 + size * Self.fitOverhangFraction) / canvasWidth
     }
 
     init(at position: CGPoint = CGPoint(x: 0.5, y: 0.5), canvasWidth: CGFloat = 0) {
@@ -314,27 +397,52 @@ struct TextOverlay: Identifiable {
 // at small sizes) — two independent Text layouts at e.g. 18pt vs 79pt can
 // wrap differently even at an identical proportional width, which is
 // exactly the bug this sidesteps.
-// 12 radius-0 shadows, same offsets as blackHalo() in ChoosePhotoStepView
-// (×unit): inner diagonals fill counters, outer cardinals/diagonals set the
-// thickness.
-private struct HaloShadowStack: ViewModifier {
-    let color: Color
-    let unit: CGFloat
-
+// Halo as a ring of offset text copies in the halo color (same technique as
+// the Greetings badge). The old version stacked 12 zero-radius .shadow()
+// modifiers, each needing an offscreen layer at print scale; with a large
+// font that exhausted memory and iOS killed the app (signal 9). Plain text
+// copies draw directly with no offscreen layers. Two rings: the inner one
+// fills the counters of open letters, the outer one sets the thickness.
+private struct HaloFlatten: ViewModifier {
+    let active: Bool
+    let isWhite: Bool
     func body(content: Content) -> some View {
-        content
-            .shadow(color: color, radius: 0, x:  0.35 * unit, y:  0.35 * unit)
-            .shadow(color: color, radius: 0, x: -0.35 * unit, y:  0.35 * unit)
-            .shadow(color: color, radius: 0, x:  0.35 * unit, y: -0.35 * unit)
-            .shadow(color: color, radius: 0, x: -0.35 * unit, y: -0.35 * unit)
-            .shadow(color: color, radius: 0, x:  0.85 * unit, y: 0)
-            .shadow(color: color, radius: 0, x: -0.85 * unit, y: 0)
-            .shadow(color: color, radius: 0, x: 0, y:  0.85 * unit)
-            .shadow(color: color, radius: 0, x: 0, y: -0.85 * unit)
-            .shadow(color: color, radius: 0, x:  0.6 * unit, y:  0.6 * unit)
-            .shadow(color: color, radius: 0, x: -0.6 * unit, y:  0.6 * unit)
-            .shadow(color: color, radius: 0, x:  0.6 * unit, y: -0.6 * unit)
-            .shadow(color: color, radius: 0, x: -0.6 * unit, y: -0.6 * unit)
+        if !active {
+            content
+        } else if isWhite {
+            content.brightness(1)
+        } else {
+            content.colorMultiply(.black)
+        }
+    }
+}
+
+private struct HaloRing<Content: View>: View {
+    let color: Color
+    // Whether `color` is white (otherwise black); see the brightness note below.
+    let isWhite: Bool
+    // The caption text contains a color emoji (see below).
+    let hasEmoji: Bool
+    let unit: CGFloat
+    let content: Content
+
+    var body: some View {
+        ZStack {
+            ForEach(Array(haloRingOffsets.enumerated()), id: \.offset) { _, o in
+                content
+                    .foregroundColor(color)
+                    .offset(x: o.0 * unit, y: o.1 * unit)
+            }
+        }
+        // Color emoji ignore foregroundColor and draw in their own colors, so
+        // the copies alone would be offset colored emoji, not an outline. For
+        // text WITH emoji, one pass over the whole ring flattens every pixel
+        // (emoji too) to a white or black silhouette, keeping the shape.
+        // Plain text gets no filter at all: the copies are already in the
+        // halo color, and a brightness filter rendered the black halo hot
+        // pink when the card was rendered to an image (thumbnails / send).
+        .compositingGroup()
+        .modifier(HaloFlatten(active: hasEmoji, isWhite: isWhite))
     }
 }
 
@@ -356,7 +464,7 @@ struct TextOverlayBubbleView: View {
     // well past 100-150pt once `scale` — the editor-to-print multiplier,
     // often 6-9x — is applied), which read as wrapping just silently
     // stopping above some threshold.
-    private var scaledFontSize: CGFloat { min(overlay.fontSize, 48) * scale }
+    private var scaledFontSize: CGFloat { min(overlay.fontSize, 60) * scale }
 
     // SwiftUI's Font.custom(name:size:) doesn't reliably size custom fonts
     // when rendered through ImageRenderer (the print bake) — it comes out a
@@ -384,27 +492,36 @@ struct TextOverlayBubbleView: View {
     // box/speech-bubble padding to stay clear of the outline.
     private var cloudExtraHPadding: CGFloat { (overlay.bgStyle == .thought ? 2 : 0) * scale }
     private var cloudExtraVPadding: CGFloat { (overlay.bgStyle == .thought ? 2 : 0) * scale }
-    // Multiplier on the Get Inspired halo thickness — 1.0 matches it exactly
-    // (relative to font size); raise/lower to make the caption halo bolder/finer.
-    private static let haloThickness: CGFloat = 0.5
+    // Halo thickness multiplier: TextOverlay.haloThickness (shared with the arc).
 
     private var extraPad: CGSize { overlay.bubbleExtraPadding(boxWidth: boxWidth, scale: scale) }
     private var basePadH: CGFloat {
         switch overlay.bgStyle {
         case .thought:       return 2 * scale
-        case .box, .speech, .rectangle:  return 12 * scale
-        case .none:          return 5 * scale
+        case .box:           return 18 * scale   // pill: extra side room for its round ends
+        case .speech, .rectangle:  return 12 * scale
+        case .none:          return 5 * scale + overlay.glyphOverhang(scale: scale)
         }
     }
     private var basePadV: CGFloat {
         switch overlay.bgStyle {
         case .thought:       return 2 * scale
         case .box, .speech, .rectangle:  return 12 * scale
-        case .none:          return 4 * scale
+        case .none:          return 4 * scale + overlay.glyphOverhang(scale: scale) * 0.75
         }
     }
 
     var body: some View {
+        if let arcLayout = overlay.arcLayout(
+            boxWidth: boxWidth, scale: scale,
+            haloMargin: overlay.arcHaloMargin(scale: scale)) {
+            ArcTextView(overlay: overlay, layout: arcLayout, scale: scale)
+        } else {
+            straightBody
+        }
+    }
+
+    private var straightBody: some View {
         ZStack {
             // Halo — the "Get Inspired" label's technique (see blackHalo() in
             // ChoosePhotoStepView): stacked zero-blur shadows at small offsets,
@@ -416,10 +533,11 @@ struct TextOverlayBubbleView: View {
             // that color), with the real text stacked on top, so the halo can
             // never end up in front of the glyphs.
             if overlay.haloEnabled && overlay.bgStyle == .none {
-                textView
-                    .foregroundColor(overlay.haloColor)
-                    .modifier(HaloShadowStack(color: overlay.haloColor,
-                                              unit: scaledFontSize / 22 * Self.haloThickness))
+                HaloRing(color: overlay.haloColor,
+                         isWhite: overlay.haloIsWhite,
+                         hasEmoji: overlay.text.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0.value == 0xFE0F },
+                         unit: scaledFontSize / 22 * TextOverlay.haloThickness,
+                         content: textView)
             }
             textView
                 .foregroundColor(overlay.textColor)
@@ -441,8 +559,8 @@ struct TextOverlayBubbleView: View {
     private var textView: some View {
         Text(overlay.text.isEmpty ? " " : overlay.text)
             .font(textFont)
-            .multilineTextAlignment(overlay.bgStyle == .none ? .leading : .center)
-            .frame(width: boxWidth, alignment: overlay.bgStyle == .none ? .leading : .center)
+            .multilineTextAlignment(.center)
+            .frame(width: boxWidth, alignment: .center)
             // Keeps width authoritative (wrapping still happens at
             // boxWidth) but forces height to Text's true intrinsic
             // (multi-line) height regardless of what an ambient ancestor
@@ -463,11 +581,11 @@ struct TextOverlayBubbleView: View {
         case .none:
             Color.clear
         case .box:
-            RoundedRectangle(cornerRadius: 30 * scale)
+            RoundedRectangle(cornerRadius: 999 * scale)
                 .fill(overlay.bgColor)
                 .overlay {
                     if overlay.borderEnabled {
-                        RoundedRectangle(cornerRadius: 30 * scale).stroke(overlay.borderColor, lineWidth: 3 * scale)
+                        RoundedRectangle(cornerRadius: 999 * scale).stroke(overlay.borderColor, lineWidth: 3 * scale)
                     }
                 }
         case .rectangle:

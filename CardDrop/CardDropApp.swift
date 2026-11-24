@@ -129,7 +129,7 @@ private func clearKeychainOnFreshInstall() {
 // Typical Xcode bundle paths: root of bundle, or inside "fonts" or "Assets/fonts" subfolder.
 
 private func registerCustomFonts() {
-    let names = ["Bangers-Regular", "Creepster-Regular", "DancingScript-VariableFont_wght", "BowlbyOneSC-Regular", "SpecialElite-Regular", "CourierPrime-Regular"]
+    let names = ["Bangers-Regular", "Creepster-Regular", "DancingScript-VariableFont_wght", "BowlbyOneSC-Regular", "SpecialElite-Regular", "CourierPrime-Regular", "LobsterTwo-Regular", "LobsterTwo-Bold", "LobsterTwo-Italic", "LobsterTwo-BoldItalic"]
     let subdirs: [String?] = [nil, "fonts", "Assets/fonts"]
     for name in names {
         for subdir in subdirs {

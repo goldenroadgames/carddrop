@@ -36,6 +36,7 @@ struct BorderStepView: View {
                 qrOverlays: draft.qrOverlays,
                 burstOverlays: draft.burstOverlays,
                 greetingsOverlays: draft.greetingsOverlays,
+                emojiGroups: draft.emojiGroups,
                 subjectCutoutImage: draft.subjectCutoutComposedImage,
                 size: frameSize,
                 border: draft.border,
@@ -103,8 +104,7 @@ struct BorderStepView: View {
                         .background(Color(.secondarySystemBackground))
                         .cornerRadius(999)
 
-                        ColorPicker("", selection: $draft.borderTextColor, supportsOpacity: false)
-                            .labelsHidden()
+                        SwatchColorPicker(selection: $draft.borderTextColor, supportsOpacity: false)
                     }
                     .padding(.horizontal)
                     .transition(.opacity)
@@ -129,8 +129,7 @@ struct BorderStepView: View {
                             .background(Color(.secondarySystemBackground))
                             .cornerRadius(999)
 
-                            ColorPicker("", selection: $draft.borderTextColor, supportsOpacity: false)
-                                .labelsHidden()
+                            SwatchColorPicker(selection: $draft.borderTextColor, supportsOpacity: false)
                         }
                     }
                     .padding(.horizontal)

@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 import Photos
 import MessageUI
 
@@ -9,6 +10,8 @@ import MessageUI
 struct SentCardDetailSheet: View {
     let snapshot: PostcardDraftSnapshot
     let onCopyAndEdit: (PostcardDraft) -> Void
+    // Closes the sheet, then My Cards shows its own "Delete Card?" alert.
+    let onDelete: () -> Void
 
     @EnvironmentObject private var draftManager: DraftManager
     @Environment(\.dismiss) private var dismiss
@@ -48,6 +51,9 @@ struct SentCardDetailSheet: View {
     @State private var reactions: [CardReaction] = []
     @State private var replies: [CardReply] = []
     @State private var isLoading = true
+    // The allow-replies and share-on-the-web values arrive ahead of the history,
+    // so those two rows can show (dimmed until then) with the image and buttons.
+    @State private var controlsReady = false
     // The server's copy expired and was removed (cards.purged_at); the card
     // can still be sent again from this device.
     @State private var expiredOnServer = false
@@ -57,7 +63,7 @@ struct SentCardDetailSheet: View {
     @State private var cardRepliesEnabled = true
     @State private var openedAt: Date? = nil
     // Width of the card area (screen width less its side margins until measured).
-    @State private var previewWidth: CGFloat = UIScreen.main.bounds.width - 48
+    @State private var previewWidth: CGFloat = UIScreen.main.bounds.width
     @State private var showRepliesOffChoice = false
     @State private var replyToDelete: CardReply? = nil
     @State private var repliesErrorShown = false
@@ -88,14 +94,14 @@ struct SentCardDetailSheet: View {
                 Color.black.opacity(0.35).ignoresSafeArea()
                 VStack(spacing: 12) {
                     Text("Send this card again")
-                        .font(.headline)
+                        .font(.system(size: 20, weight: .semibold))
                         .foregroundColor(.primary)
                         .multilineTextAlignment(.center)
                     sendAgainOption("Mail Real Postcard") { sendAgain(.mail) }
                     // Same rule as the Send step: Email only when Mail can send (or in the Simulator).
                     if mailCanSend { sendAgainOption("Email") { sendAgain(.email) } }
                     sendAgainOption("Text Message") { sendAgain(.text) }
-                    sendAgainOption("Cancel") { showSendAgainChoice = false }
+                    sendAgainOption("Cancel", primary: false) { showSendAgainChoice = false }
                 }
                 .padding(24)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -105,14 +111,15 @@ struct SentCardDetailSheet: View {
         }
     }
 
-    private func sendAgainOption(_ title: String, action: @escaping () -> Void) -> some View {
+    // Blue pill with white text (the main-action look); Cancel passes primary: false for the grey pill.
+    private func sendAgainOption(_ title: String, primary: Bool = true, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(.primary)
+                .foregroundColor(primary ? .white : .primary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
-                .background(Color(.secondarySystemBackground))
+                .background(primary ? Color.brandBlue : Color(.secondarySystemBackground))
                 .cornerRadius(999)
         }
         .buttonStyle(.plain)
@@ -147,6 +154,7 @@ struct SentCardDetailSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 toolbarPillItem("Close", placement: .cancellationAction, style: .bare) { dismiss() }
+                deleteToolbarItem
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 actionBar
@@ -215,15 +223,18 @@ struct SentCardDetailSheet: View {
         async let expired   = CardRecipientService.isExpiredOnServer(cardID)
         async let opened    = CardReplyService.fetchFirstOpened(for: cardID)
         async let webState  = CardWebPageService.fetchState(for: cardID)
-        recipients = await history
-        reactions  = await reacts
-        replies    = await allReplies
+        // Stage 1: the two checkbox values, so those rows come alive first.
         cardRepliesEnabled = await cardFlag
-        expiredOnServer = await expired
-        openedAt = await opened
         let web = await webState
         webPageEnabled = web.enabled
         linkExpiresAt  = web.expiresAt
+        controlsReady  = true
+        // Stage 2: history, replies, reactions, opened date.
+        recipients = await history
+        reactions  = await reacts
+        replies    = await allReplies
+        expiredOnServer = await expired
+        openedAt = await opened
         isLoading  = false
     }
 
@@ -242,11 +253,13 @@ struct SentCardDetailSheet: View {
         face == .front ? aspectRatio : 3.0 / 2.0
     }
 
-    // The card's long side is the width of the sheet less a margin, for
-    // both orientations: a landscape face fills the width (3:2), and a portrait
+    // The card's long side is previewScale of the sheet width, for both
+    // orientations: a landscape face spans that width (3:2), and a portrait
     // front is as tall as that width (its long side), so the card is the same
     // physical size either way. A portrait card's area is a square so flipping
     // between its portrait front and landscape back doesn't move what is below.
+    // Smaller = more room for the replies and send history below.
+    private let previewScale: CGFloat = 0.7
     private var previewAreaRatio: CGFloat { snapshot.orientationIsLandscape ? 3.0 / 2.0 : 1.0 }
 
     private var previewSection: some View {
@@ -257,7 +270,7 @@ struct SentCardDetailSheet: View {
             Color.clear
                 .frame(maxWidth: .infinity)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { previewWidth = $0 }
-                .frame(height: previewWidth / previewAreaRatio)
+                .frame(height: previewWidth * previewScale / previewAreaRatio)
                 .overlay {
                     Group {
                         if let img = currentFaceImage {
@@ -301,8 +314,8 @@ struct SentCardDetailSheet: View {
                     .shadow(color: .black.opacity(0.25), radius: 10, x: 0, y: 5)
                     .scaleEffect(x: scaleX, y: 1)
                     .onTapGesture { flip() }
+                    .padding(.horizontal, previewWidth * (1 - previewScale) / 2)
                 }
-                .padding(.horizontal, 24)
 
             VStack(spacing: 6) {
                 Text("Tap to flip")
@@ -315,21 +328,29 @@ struct SentCardDetailSheet: View {
                         .foregroundColor(.gray)
                 }
 
-                allowRepliesControl
-                shareOnWebControl
+                // Reactions on the left, the two switches stacked on the right.
+                HStack(alignment: .top, spacing: 12) {
+                    if !reactions.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Reactions")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.brandBlue)
 
-                if !reactions.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Reactions")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(.brandBlue)
-
-                        Text(reactions.map(\.emoji).joined())
-                            .font(.system(size: 15, weight: .regular))
+                            Text(reactions.map(\.emoji).joined())
+                                .font(.system(size: 15, weight: .regular))
+                                .lineLimit(2)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Spacer(minLength: 0)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.bottom, 4)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        allowRepliesControl
+                        shareOnWebControl
+                    }
                 }
+                .padding(.bottom, 4)
             }
             .padding(.horizontal, 16)
         }
@@ -341,7 +362,7 @@ struct SentCardDetailSheet: View {
     // (that overrides every card), so a note replaces it then.
     @ViewBuilder
     private var allowRepliesControl: some View {
-        if snapshot.cardID != nil && !isLoading {
+        if snapshot.cardID != nil {
             if CardReplyService.profileRepliesEnabled {
                 Button(action: toggleCardReplies) {
                     HStack(spacing: 8) {
@@ -349,17 +370,19 @@ struct SentCardDetailSheet: View {
                             .font(.system(size: 20))
                         Text("Allow replies")
                             .font(.system(size: 15, weight: .regular))
-                        Spacer(minLength: 0)
                     }
                     .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(!controlsReady)
+                .opacity(controlsReady ? 1 : 0.4)
             } else {
+                // Wraps in the narrow right-hand column.
                 Text("Replies are turned off in your Profile.")
                     .font(.caption)
                     .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: 170, alignment: .leading)
             }
         }
     }
@@ -371,19 +394,42 @@ struct SentCardDetailSheet: View {
     // leads there). Turning it off never changes when the link expires.
     @ViewBuilder
     private var shareOnWebControl: some View {
-        if snapshot.cardID != nil && !isLoading {
+        if snapshot.cardID != nil {
             Button(action: { setWebPage(!webPageEnabled) }) {
                 HStack(spacing: 8) {
                     Image(systemName: webPageEnabled ? "checkmark.square" : "square")
                         .font(.system(size: 20))
                     Text("Share on the web")
                         .font(.system(size: 15, weight: .regular))
-                    Spacer(minLength: 0)
                 }
                 .foregroundStyle(.primary)
             }
             .buttonStyle(.plain)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .disabled(!controlsReady)
+            .opacity(controlsReady ? 1 : 0.4)
+        }
+    }
+
+    // Top-right of the nav bar, opposite Close. Closes this sheet, then My Cards
+    // asks "Delete Card?". Plain item with the glass bubble hidden (same as
+    // toolbarPillItem, which only takes text).
+    private var deleteButton: some View {
+        Button(action: { dismiss(); onDelete() }) {
+            Image(systemName: "trash")
+                .font(.system(size: 20))
+                .foregroundColor(.brandBlue)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Delete card")
+    }
+
+    @ToolbarContentBuilder
+    private var deleteToolbarItem: some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .confirmationAction) { deleteButton }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .confirmationAction) { deleteButton }
         }
     }
 
@@ -430,11 +476,11 @@ struct SentCardDetailSheet: View {
                 Color.black.opacity(0.35).ignoresSafeArea()
                 VStack(spacing: 12) {
                     Text("Web Page Expired")
-                        .font(.headline)
+                        .font(.system(size: 20, weight: .semibold))
                         .foregroundColor(.primary)
                         .multilineTextAlignment(.center)
                     Text("This card's web page has expired. Make it live again?")
-                        .font(.subheadline.weight(.medium))
+                        .font(.system(size: 17, weight: .medium))
                         .foregroundColor(.primary)
                         .multilineTextAlignment(.center)
                     Button(action: reviveAndView) {
@@ -454,11 +500,11 @@ struct SentCardDetailSheet: View {
                     .buttonStyle(.plain)
                     .disabled(isReviving)
                     .padding(.top, 4)
-                    sendAgainOption("Cancel") { showReviveConfirm = false }
+                    sendAgainOption("Cancel", primary: false) { showReviveConfirm = false }
                         .disabled(isReviving)
                     if reviveFailed {
                         Text("Couldn't make it live. Check your connection and try again.")
-                            .font(.subheadline.weight(.medium))
+                            .font(.system(size: 17, weight: .medium))
                             .foregroundColor(.primary)
                             .multilineTextAlignment(.center)
                     }
@@ -676,96 +722,8 @@ struct SentCardDetailSheet: View {
     // named JPEG file. Presented from UIKit: a SwiftUI .sheet around
     // UIActivityViewController came up blank.
     private func sharePicture() {
-        guard let front = frontImage,
-              let data = Self.watermarked(Self.downscaledForSharing(front)).jpegData(compressionQuality: 0.85) else { return }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "ddMMMyy"
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CardDrop-front-\(formatter.string(from: Date())).jpg")
-        guard (try? data.write(to: url, options: .atomic)) != nil else { return }
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
-        var top = scene?.keyWindow?.rootViewController
-        while let presented = top?.presentedViewController { top = presented }
-        top?.present(UIActivityViewController(activityItems: [url], applicationActivities: nil), animated: true)
-    }
-
-    // Draws the CardDrop wordmark in brand blue near the bottom-left corner of the
-    // photo, with no background, as if it had just "dropped" into place: three
-    // fainter copies are stacked above it, overlapping, the highest the faintest,
-    // and the bottom ("landed") copy is fully opaque and drawn last so it stays
-    // crisp. One more faint copy sits just below it, like a bounce off the floor. The margin from the left and bottom edges is the width of the
-    // "Classic" white border (0.25in of a 6in long side = 4.17% of the long side)
-    // plus padding, so the mark clears that border whether or not the card has
-    // one. Only the shared copy is marked; the stored card stays unmarked. The web
-    // card page (drawWatermark in CardView.tsx) uses the same proportions.
-    private static let ghostOpacities: [CGFloat] = [0.28, 0.45, 0.62]  // highest ghost first
-    private static let ghostStep: CGFloat = 0.32  // gap between copies, as a fraction of the font size
-    // One faint copy just BELOW the landed one, as if it had bounced up off a floor.
-    private static let bounceOffset: CGFloat = 0.18  // below the landed copy, as a fraction of the font size
-    private static let bounceOpacity: CGFloat = 0.36
-    // White outline around the letters: stroke width as a fraction of the font size (half of
-    // it shows outside the letters, the other half is covered by the blue fill).
-    private static let outlineWidth: CGFloat = 0.16
-
-    private static func watermarked(_ image: UIImage) -> UIImage {
-        let pixel = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
-        let long = max(pixel.width, pixel.height)
-        let fontSize = long * 0.04125
-        let font = UIFont(name: "Inter-ExtraBold", size: fontSize) ?? UIFont.boldSystemFont(ofSize: fontSize)
-        let blue = UIColor(red: 0, green: 122 / 255, blue: 1, alpha: 1)
-        let dropOffset = fontSize * 0.25
-        let step = fontSize * ghostStep
-        // 5% of the long side: the Classic border (4.17%, about 50px on the 1200px picture)
-        // plus a gap of about 10px.
-        let margin = long * 0.05
-        let x = margin
-        // The bottom of the "p" in "Drop" sits on the bottom margin line.
-        let glyphDescent = abs(font.descender) * 0.85
-        let landedBaseline = pixel.height - margin - glyphDescent - dropOffset
-        let cardWidth = NSAttributedString(string: "Card", attributes: [.font: font]).size().width
-
-        func drawCopy(baseline: CGFloat, alpha: CGFloat) {
-            // draw(at:) puts the top of the line box at the point: lift by the font ascender.
-            let top = baseline - font.ascender
-            // White outline all the way around the letters (outside them and inside
-            // their holes): a stroke-only pass first (a positive stroke width draws
-            // the outline only), then the blue letters on top of it.
-            let outline: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .strokeColor: UIColor.white.withAlphaComponent(alpha),
-                .strokeWidth: outlineWidth * 100,  // percent of the font size
-            ]
-            let fill: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: blue.withAlphaComponent(alpha)]
-            for attributes in [outline, fill] {
-                NSAttributedString(string: "Card", attributes: attributes).draw(at: CGPoint(x: x, y: top))
-                NSAttributedString(string: "Drop", attributes: attributes).draw(at: CGPoint(x: x + cardWidth, y: top + dropOffset))
-            }
-        }
-
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: pixel, format: format).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: pixel))
-            // Highest (faintest) ghost first, so each lower copy sits in front of the one above.
-            for (k, alpha) in ghostOpacities.enumerated() {
-                drawCopy(baseline: landedBaseline - CGFloat(ghostOpacities.count - k) * step, alpha: alpha)
-            }
-            drawCopy(baseline: landedBaseline + fontSize * bounceOffset, alpha: bounceOpacity)
-            drawCopy(baseline: landedBaseline, alpha: 1)
-        }
-    }
-
-    private static func downscaledForSharing(_ image: UIImage, maxDimension: CGFloat = 1200) -> UIImage {
-        let long = max(image.size.width, image.size.height)
-        guard long > maxDimension else { return image }
-        let scale = maxDimension / long
-        let newSize = CGSize(width: (image.size.width * scale).rounded(), height: (image.size.height * scale).rounded())
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: newSize, format: format).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: newSize))
-        }
+        guard let front = frontImage else { return }
+        CardImageSharing.share(front, snapshot: snapshot, draftManager: draftManager)
     }
 }
 
@@ -821,3 +779,282 @@ private struct ReplyRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
+
+
+// MARK: - Sharing a card's front as a picture
+//
+// Shared by the Sent Card sheet and the Drafts gallery. Shares the front only
+// (the back holds the sender's private message). The on-disk front is a
+// print-size render, so it is downscaled to a digital size (1200px long edge,
+// same as the email thumbnail path) and shared as a real, named JPEG file with
+// the CardDrop wordmark drawn on it. Presented from UIKit: a SwiftUI .sheet
+// around UIActivityViewController came up blank.
+enum CardImageSharing {
+    /// Normal share of the watermarked front. In a DEBUG build it first asks: the normal
+    /// app share, or the four full print-scale mailing files (4x6 and 6x9, front and
+    /// back), rebuilt from the saved card the same way mailing builds them. No watermark.
+    static func share(_ front: UIImage, snapshot: PostcardDraftSnapshot, draftManager: DraftManager) {
+        #if DEBUG
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
+        var top = scene?.keyWindow?.rootViewController
+        while let presented = top?.presentedViewController { top = presented }
+        let text = snapshot.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = text.split(whereSeparator: { $0.isWhitespace }).count
+        let letters = text.filter { $0.isLetter }.count
+        // The app's standard dialog look (see CLAUDE.md), hosted over the current screen.
+        final class Holder { weak var vc: UIViewController? }
+        let holder = Holder()
+        func close(then action: (() -> Void)? = nil) {
+            holder.vc?.dismiss(animated: true) { action?() }
+        }
+        let host = UIHostingController(rootView: DebugShareDialog(
+            message: "Message: \(words) words, \(letters) letters",
+            onPrint: { close { shareDebugPrintSet(snapshot: snapshot, draftManager: draftManager) } },
+            onApp: { close { share(front) } },
+            onCancel: { close() }
+        ))
+        host.view.backgroundColor = .clear
+        host.modalPresentationStyle = .overFullScreen
+        host.modalTransitionStyle = .crossDissolve
+        holder.vc = host
+        top?.present(host, animated: true)
+        #else
+        share(front)
+        #endif
+    }
+
+    #if DEBUG
+    /// JPEG (quality 0.95) carrying a dots-per-inch tag. Debug exports only: the files
+    /// mailed to Lob are written elsewhere and are not changed.
+    private static func jpegData(_ image: UIImage, dpi: Int) -> Data? {
+        guard let cg = image.cgImage else { return image.jpegData(compressionQuality: 0.95) }
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
+        let properties: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.95,
+            kCGImagePropertyDPIWidth: dpi,
+            kCGImagePropertyDPIHeight: dpi,
+            kCGImagePropertyJFIFDictionary: [
+                kCGImagePropertyJFIFXDensity: dpi,
+                kCGImagePropertyJFIFYDensity: dpi,
+                kCGImagePropertyJFIFDensityUnit: 1,   // dots per inch
+            ],
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFXResolution: dpi,
+                kCGImagePropertyTIFFYResolution: dpi,
+                kCGImagePropertyTIFFResolutionUnit: 2,   // inches
+            ],
+        ]
+        CGImageDestinationAddImage(dest, cg, properties as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? data as Data : nil
+    }
+
+    /// US Letter PDF with every image at its true physical size (72 pt per inch), so a
+    /// printer set to 100% reproduces the print sizes: page 1 (portrait) has the two 4x6
+    /// images (6.25 x 4.25 in with bleed), pages 2 and 3 (landscape) have the 6x9 front
+    /// and back (9.25 x 6.25 in with bleed), one per page.
+    private static func actualSizePDF(_ images: [String: UIImage], name: String) -> URL? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let label: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 9), .foregroundColor: UIColor.darkGray]
+        func place(_ key: String, title: String, in rect: CGRect) {
+            title.draw(at: CGPoint(x: rect.minX, y: rect.minY - 13), withAttributes: label)
+            images[key]?.draw(in: rect)
+        }
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
+        do {
+            try renderer.writePDF(to: url) { ctx in
+                if images["4x6-front"] != nil || images["4x6-back"] != nil {
+                    ctx.beginPage(withBounds: CGRect(x: 0, y: 0, width: 612, height: 792), pageInfo: [:])
+                    let w: CGFloat = 6.25 * 72, h: CGFloat = 4.25 * 72
+                    let x = (612 - w) / 2
+                    place("4x6-front", title: "4x6 front - 6.25 x 4.25 in with bleed (print at 100%)", in: CGRect(x: x, y: 60, width: w, height: h))
+                    place("4x6-back", title: "4x6 back - 6.25 x 4.25 in with bleed (print at 100%)", in: CGRect(x: x, y: 60 + h + 30, width: w, height: h))
+                }
+                for (side, title) in [("front", "6x9 front"), ("back", "6x9 back")] where images["6x9-\(side)"] != nil {
+                    ctx.beginPage(withBounds: CGRect(x: 0, y: 0, width: 792, height: 612), pageInfo: [:])
+                    let w: CGFloat = 9.25 * 72, h: CGFloat = 6.25 * 72
+                    place("6x9-\(side)", title: "\(title) - 9.25 x 6.25 in with bleed (print at 100%)", in: CGRect(x: (792 - w) / 2, y: (612 - h) / 2, width: w, height: h))
+                }
+            }
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    private static func shareDebugPrintSet(snapshot: PostcardDraftSnapshot, draftManager: DraftManager) {
+        Task { @MainActor in
+            let (draft, _) = draftManager.load(snapshot)
+            guard let base = draft.image else { return }
+            let filtered = draft.filter.apply(to: base)
+            var urls: [URL] = []
+            var images: [String: UIImage] = [:]
+            for (label, size) in [("4x6", CardRenderer.LOBPostcardSize.fourBySix), ("6x9", .sixByNine)] {
+                guard let export = CardRenderer.renderLOBTestExport(draft: draft, filteredImage: filtered, size: size) else { continue }
+                for (side, image) in [("front", export.front), ("back", export.back)] {
+                    images["\(label)-\(side)"] = image
+                    // Fronts are 300 dpi; backs are drawn at 450 dpi. The tag lets Preview and
+                    // other apps print the picture at its true size.
+                    guard let data = jpegData(image, dpi: side == "front" ? 300 : 450) else { continue }
+                    let url = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("CardDrop-\(snapshot.id.uuidString.prefix(8))-\(label)-\(side).jpg")
+                    if (try? data.write(to: url, options: .atomic)) != nil { urls.append(url) }
+                }
+            }
+            guard !urls.isEmpty else { return }
+            if let pdf = actualSizePDF(images, name: "CardDrop-\(snapshot.id.uuidString.prefix(8))-print-actual-size.pdf") {
+                urls.insert(pdf, at: 0)
+            }
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
+            var top = scene?.keyWindow?.rootViewController
+            while let presented = top?.presentedViewController { top = presented }
+            top?.present(UIActivityViewController(activityItems: urls, applicationActivities: nil), animated: true)
+        }
+    }
+    #endif
+
+    static func share(_ front: UIImage) {
+        guard let data = watermarked(downscaledForSharing(front)).jpegData(compressionQuality: 0.85) else { return }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "ddMMMyy"
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CardDrop-front-\(formatter.string(from: Date())).jpg")
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return }
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
+        var top = scene?.keyWindow?.rootViewController
+        while let presented = top?.presentedViewController { top = presented }
+        top?.present(UIActivityViewController(activityItems: [url], applicationActivities: nil), animated: true)
+    }
+
+    // Draws the CardDrop wordmark in brand blue near the bottom-left corner of the
+    // photo, with no background, as if it had just "dropped" into place: three
+    // fainter copies are stacked above it, overlapping, the highest the faintest,
+    // and the bottom ("landed") copy is fully opaque and drawn last so it stays
+    // crisp. One more faint copy sits just below it, like a bounce off the floor. The margin from the left and bottom edges is the width of the
+    // "Classic" white border (0.25in of a 6in long side = 4.17% of the long side)
+    // plus padding, so the mark clears that border whether or not the card has
+    // one. Only the shared copy is marked; the stored card stays unmarked. The web
+    // card page (drawWatermark in CardView.tsx) uses the same proportions.
+    private static let ghostOpacities: [CGFloat] = [0.28, 0.45, 0.62]  // highest ghost first
+    private static let ghostStep: CGFloat = 0.32  // gap between copies, as a fraction of the font size
+    // One faint copy just BELOW the landed one, as if it had bounced up off a floor.
+    private static let bounceOffset: CGFloat = 0.18  // below the landed copy, as a fraction of the font size
+    private static let bounceOpacity: CGFloat = 0.36
+    // White outline around the letters: stroke width as a fraction of the font size (half of
+    // it shows outside the letters, the other half is covered by the blue fill).
+    private static let outlineWidth: CGFloat = 0.16
+
+    private static func watermarked(_ image: UIImage) -> UIImage {
+        let pixel = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        let long = max(pixel.width, pixel.height)
+        let fontSize = long * 0.04125
+        let font = UIFont(name: "Inter-ExtraBold", size: fontSize) ?? UIFont.boldSystemFont(ofSize: fontSize)
+        let blue = UIColor(red: 0, green: 122 / 255, blue: 1, alpha: 1)
+        let dropOffset = fontSize * 0.25
+        let step = fontSize * ghostStep
+        // 8% of the long side: the Classic border (4.17%, about 50px on the 1200px picture)
+        // plus a gap of about 46px, so the mark clears the border; same spot with or without one.
+        let margin = long * 0.08
+        let x = margin
+        // The bottom of the "p" in "Drop" sits on the bottom margin line.
+        let glyphDescent = abs(font.descender) * 0.85
+        let landedBaseline = pixel.height - margin - glyphDescent - dropOffset
+        let cardWidth = NSAttributedString(string: "Card", attributes: [.font: font]).size().width
+
+        func drawCopy(baseline: CGFloat, alpha: CGFloat) {
+            // draw(at:) puts the top of the line box at the point: lift by the font ascender.
+            let top = baseline - font.ascender
+            // White outline all the way around the letters (outside them and inside
+            // their holes): a stroke-only pass first (a positive stroke width draws
+            // the outline only), then the blue letters on top of it.
+            let outline: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .strokeColor: UIColor.white.withAlphaComponent(alpha),
+                .strokeWidth: outlineWidth * 100,  // percent of the font size
+            ]
+            let fill: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: blue.withAlphaComponent(alpha)]
+            for attributes in [outline, fill] {
+                NSAttributedString(string: "Card", attributes: attributes).draw(at: CGPoint(x: x, y: top))
+                NSAttributedString(string: "Drop", attributes: attributes).draw(at: CGPoint(x: x + cardWidth, y: top + dropOffset))
+            }
+        }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: pixel, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: pixel))
+            // Highest (faintest) ghost first, so each lower copy sits in front of the one above.
+            for (k, alpha) in ghostOpacities.enumerated() {
+                drawCopy(baseline: landedBaseline - CGFloat(ghostOpacities.count - k) * step, alpha: alpha)
+            }
+            drawCopy(baseline: landedBaseline + fontSize * bounceOffset, alpha: bounceOpacity)
+            drawCopy(baseline: landedBaseline, alpha: 1)
+        }
+    }
+
+    private static func downscaledForSharing(_ image: UIImage, maxDimension: CGFloat = 1200) -> UIImage {
+        let long = max(image.size.width, image.size.height)
+        guard long > maxDimension else { return image }
+        let scale = maxDimension / long
+        let newSize = CGSize(width: (image.size.width * scale).rounded(), height: (image.size.height * scale).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: newSize, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: newSize))
+        }
+    }
+}
+
+#if DEBUG
+// Debug-only share chooser in the app's standard dialog style (backdrop, material card,
+// 15/13/15 pt fonts). Tapping outside the card cancels.
+private struct DebugShareDialog: View {
+    let message: String
+    let onPrint: () -> Void
+    let onApp: () -> Void
+    let onCancel: () -> Void
+
+    private func pill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 17, weight: .semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(Color.brandBlue)
+                .foregroundColor(.white)
+                .cornerRadius(999)
+        }
+        .buttonStyle(.plain)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.35).ignoresSafeArea()
+                .onTapGesture(perform: onCancel)
+            VStack(spacing: 12) {
+                Text("Share (debug)")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundColor(.primary)
+                    .multilineTextAlignment(.center)
+                Text(message)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundColor(.primary)
+                    .multilineTextAlignment(.center)
+                pill("Print files (4x6 + 6x9)", action: onPrint).padding(.top, 4)
+                pill("App share (watermarked front)", action: onApp)
+                Button(action: onCancel) {
+                    Text("Cancel")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 2)
+            }
+            .padding(24)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .padding(.horizontal, 48)
+        }
+    }
+}
+#endif

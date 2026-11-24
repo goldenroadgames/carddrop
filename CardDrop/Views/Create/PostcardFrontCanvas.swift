@@ -7,6 +7,7 @@ struct PostcardFrontCanvas: View {
     let qrOverlays: [QROverlay]
     let burstOverlays: [BurstCaptionOverlay]
     let greetingsOverlays: [GreetingsOverlay]
+    var emojiGroups: [EmojiGroup] = []
     // "Put subject in front" — already baked (see PostcardDraft.
     // renderSubjectCutoutComposedImage) to this canvas's own size, with a
     // transparent background and the subject positioned exactly where it
@@ -19,18 +20,24 @@ struct PostcardFrontCanvas: View {
     var borderFontName: String = "Georgia"
     var borderTextColor: Color = .black
     var onQRLongPress: ((String) -> Void)? = nil
+    // The QR's size as a share of the short side; the 4x6 print export passes a larger share so
+    // the QR is the same 225 px on both card sizes.
+    var qrSizeFraction: CGFloat = QROverlay.fixedNormalizedSize
 
     init(image: UIImage?, overlays: [TextOverlay], qrOverlays: [QROverlay] = [],
          burstOverlays: [BurstCaptionOverlay] = [], greetingsOverlays: [GreetingsOverlay] = [],
+         emojiGroups: [EmojiGroup] = [],
          subjectCutoutImage: UIImage? = nil, size: CGSize,
          border: PostcardBorder = .fullBleed, orientation: PostcardOrientation = .landscape,
          borderText: String = "", borderFontName: String = "Georgia", borderTextColor: Color = .black,
-         onQRLongPress: ((String) -> Void)? = nil) {
+         onQRLongPress: ((String) -> Void)? = nil,
+         qrSizeFraction: CGFloat = QROverlay.fixedNormalizedSize) {
         self.image = image
         self.overlays = overlays
         self.qrOverlays = qrOverlays
         self.burstOverlays = burstOverlays
         self.greetingsOverlays = greetingsOverlays
+        self.emojiGroups = emojiGroups
         self.subjectCutoutImage = subjectCutoutImage
         self.size = size
         self.border = border
@@ -39,6 +46,7 @@ struct PostcardFrontCanvas: View {
         self.borderFontName = borderFontName
         self.borderTextColor = borderTextColor
         self.onQRLongPress = onQRLongPress
+        self.qrSizeFraction = qrSizeFraction
     }
 
     private var imageAreaSize: CGSize {
@@ -98,14 +106,17 @@ struct PostcardFrontCanvas: View {
                         .resizable()
                         .frame(width: imageAreaSize.width, height: imageAreaSize.height)
                 }
+                // Emoji wand groups: below captions and the QR code.
+                if !emojiGroups.isEmpty {
+                    EmojiGroupsCanvas(groups: emojiGroups, canvasSize: imageAreaSize)
+                }
                 ForEach(overlays) { overlay in
                     overlayView(overlay)
                 }
-                // QR (invisible ink) renders last so it's always on top of
-                // any other styling object it might share space with.
+                // QR (invisible ink) sits above captions and emoji.
                 ForEach(qrOverlays) { qr in
                     if let img = makeQRImage(for: qr) {
-                        let sz = QROverlay.fixedNormalizedSize * min(imageAreaSize.width, imageAreaSize.height)
+                        let sz = qrSizeFraction * min(imageAreaSize.width, imageAreaSize.height)
                         Image(uiImage: img)
                             .interpolation(.none)
                             .resizable()
@@ -165,74 +176,19 @@ struct PostcardFrontCanvas: View {
             // Tilt's clearance from the card's left/right edges is
             // guaranteed by the rotated-bounding-box math in
             // GreetingsFixedPosition.center().
-            let center = greeting.fixedPosition.center(badgeSize: rendered.size, canvasSize: CGSize(width: greetingsReferenceWidth, height: greetingsReferenceWidth * imageAreaSize.height / imageAreaSize.width))
+            let baseCenter = greeting.fixedPosition.center(badgeSize: rendered.size, canvasSize: CGSize(width: greetingsReferenceWidth, height: greetingsReferenceWidth * imageAreaSize.height / imageAreaSize.width))
+            let center = CGPoint(x: baseCenter.x + greeting.groupOffset.width, y: baseCenter.y + greeting.groupOffset.height)
             let w = rendered.size.width * greetingsDisplayScale
             let h = rendered.size.height * greetingsDisplayScale
 
-            // Tilt's background "ribbon" is positioned/sized independently
-            // of the text — `center` above is already solved to guarantee
-            // 0.5in clearance from the card's left/right edges (see
-            // GreetingsFixedPosition.center()); the ribbon instead centers
-            // itself on the card's own horizontal midpoint and is widened
-            // just enough that its rotated footprint bleeds off both edges.
-            // `t` is the shift (print-scale, along the ribbon's own rotated
-            // axis) between the two centers, applied as a live offset on
-            // the text image so one shared rotation/position transform
-            // serves both.
-            let isTiltPos = greeting.fixedPosition.isTilt
-            let isCorner = greeting.fixedPosition == .corner
+            // Banners are always transparent: just the words' bitmap, rotated
+            // (Tilt) and placed at `center`.
             let rotationDeg = greeting.fixedPosition.rotationDegrees(isLandscape: isLandscapeGreetings)
-            let theta = rotationDeg * .pi / 180
-            let t: CGFloat = isTiltPos ? (greetingsReferenceWidth / 2 - center.x) / cos(theta) : 0
-            let ribbonCenter = CGPoint(x: center.x + t * cos(theta), y: center.y + t * sin(theta))
-
-            // Centered badges get a background that spans the full card
-            // width — the badge content (image) stays its own natural size,
-            // centered within that wider background, rather than being
-            // stretched to fill it. Tilt gets a similarly wide background
-            // (the bleeding ribbon), computed to guarantee edge-to-edge
-            // coverage once rotated.
-            // +150 (0.5in print-scale) overshoot on each side beyond the
-            // exact minimum — the bare-minimum width just barely grazes the
-            // edges with zero margin, vulnerable to rounding; overshooting
-            // is free since the excess is simply clipped off-canvas.
-            let ribbonWidthPrintScale = (greetingsReferenceWidth + 300 - rendered.size.height * abs(sin(theta))) / abs(cos(theta))
-            let bgWidth: CGFloat = greeting.fixedPosition == .center
-                ? imageAreaSize.width
-                : (isTiltPos ? ribbonWidthPrintScale * greetingsDisplayScale : w)
-            // The bitmap itself has a transparent background (see
-            // GreetingsBadgeRenderer) — draw the badge color underneath it here.
-            let badgeLayer = ZStack {
-                Rectangle().fill(isCorner ? Color.clear : greeting.badgeColorChoice.color.opacity(greeting.backgroundOpacity))
-                    .frame(width: bgWidth, height: h)
-                Image(uiImage: rendered.image)
-                    .resizable()
-                    .frame(width: w, height: h)
-                    .offset(x: -t * greetingsDisplayScale)
-            }
-            .frame(width: bgWidth, height: h)
-            .rotationEffect(Angle(degrees: rotationDeg))
-            .position(x: ribbonCenter.x * greetingsDisplayScale, y: ribbonCenter.y * greetingsDisplayScale)
-
-            if isCorner {
-                // Corner position: ribbon + the exposed top-left corner as one
-                // filled path in canvas space, under the badge (same shape the
-                // live editor draws — see GreetingsCornerBackgroundShape).
-                ZStack(alignment: .topLeading) {
-                    GreetingsCornerBackgroundShape(
-                        ribbonCenter: CGPoint(x: ribbonCenter.x * greetingsDisplayScale, y: ribbonCenter.y * greetingsDisplayScale),
-                        ribbonSize: CGSize(width: ribbonWidthPrintScale * greetingsDisplayScale, height: h),
-                        theta: CGFloat(theta),
-                        overshoot: 300 * greetingsDisplayScale,
-                        tuck: 2 * greetingsDisplayScale
-                    )
-                    .fill(greeting.badgeColorChoice.color.opacity(greeting.backgroundOpacity))
-                    badgeLayer
-                }
-                .frame(width: imageAreaSize.width, height: imageAreaSize.height)
-            } else {
-                badgeLayer
-            }
+            Image(uiImage: rendered.image)
+                .resizable()
+                .frame(width: w, height: h)
+                .rotationEffect(Angle(degrees: rotationDeg))
+                .position(x: center.x * greetingsDisplayScale, y: center.y * greetingsDisplayScale)
         }
     }
 

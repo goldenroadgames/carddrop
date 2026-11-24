@@ -23,9 +23,15 @@ enum CardUploadService {
         case rateLimited(window: String?)
         case termsRequired
         case qrTextNotAllowed
+        // The server already has a card with this id from ANOTHER account (practically
+        // only a draft folder copied between accounts). The caller gives the draft a
+        // new id and asks the user to try again.
+        case cardIDTaken
 
         var errorDescription: String? {
             switch self {
+            case .cardIDTaken:
+                return "Something went wrong on our end. Please try again."
             case .renderFailed:
                 return "Failed to render card images."
             case .uploadFailed(let detail):
@@ -544,6 +550,7 @@ enum CardUploadService {
         case "rate_limited":           return .rateLimited(window: window)
         case "terms_required":         return .termsRequired
         case "qr_text_not_allowed":    return .qrTextNotAllowed
+        case "card_id_taken":          return .cardIDTaken
         default:                       return .edgeFunctionFailed(code)
         }
     }

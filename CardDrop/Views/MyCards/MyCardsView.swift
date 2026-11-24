@@ -133,7 +133,8 @@ struct PostcardsView: View {
         .sheetOrFullScreenOnPad(item: $sentDetailSnapshot) { snapshot in
             SentCardDetailSheet(
                 snapshot: snapshot,
-                onCopyAndEdit: { copyAndEditCard($0) }
+                onCopyAndEdit: { copyAndEditCard($0) },
+                onDelete: { deleteTargetID = snapshot.id }
             )
             .environmentObject(draftManager)
         }
@@ -280,6 +281,18 @@ struct PostcardsView: View {
         resumeParams = ResumeParams(draft: clone, step: 1, draftID: newID, originalStatus: .unsent)
     }
 
+    #if DEBUG
+    // Debug only: an independent copy of a draft with a fresh card id (long-press a
+    // draft). For preparing screenshot content: copy one clone's folder into another
+    // account/simulator and send it from only one place. Saved at Style It (step 1),
+    // like Copy & Edit, so the baked art is re-made as the clone is walked through.
+    private func debugCloneDraft(_ snapshot: PostcardDraftSnapshot) {
+        let (draft, _) = draftManager.load(snapshot)
+        let clone = draft.cloneExact()
+        _ = draftManager.save(draft: clone, currentStep: 1, status: .unsent, existingID: nil)
+    }
+    #endif
+
     // MARK: - Drafts
 
     /// A tapped push names a card: show its Sent Card sheet (if it is on this device).
@@ -353,8 +366,19 @@ struct PostcardsView: View {
                             snapshot: snapshot,
                             loadImage: { draftManager.thumbnail(for: snapshot) },
                             onOpen: { openDraft(snapshot) },
-                            onDelete: { deleteTargetID = snapshot.id }
+                            onDelete: { deleteTargetID = snapshot.id },
+                            onDuplicate: { draftManager.duplicate(snapshot) },
+                            onShare: draftManager.hasDraftFront(snapshotID: snapshot.id) ? {
+                                if let front = draftManager.loadImageFromDisk(name: "\(snapshot.id)_front") {
+                                    CardImageSharing.share(front, snapshot: snapshot, draftManager: draftManager)
+                                }
+                            } : nil
                         )
+                        #if DEBUG
+                        .contextMenu {
+                            Button("Clone with new card id (debug)") { debugCloneDraft(snapshot) }
+                        }
+                        #endif
                     }
                 }
                 .padding(.horizontal, 12)
@@ -383,7 +407,13 @@ struct PostcardsView: View {
                             showsReplyBadges: true,
                             loadImage: { snapshot.cardID.flatMap { draftManager.loadFront(for: $0) } },
                             onOpen: { sentDetailSnapshot = snapshot },
-                            onDelete: { deleteTargetID = snapshot.id }
+                            onDelete: { deleteTargetID = snapshot.id },
+                            // Same share as the Sent card page: the watermarked front.
+                            onShare: {
+                                if let front = snapshot.cardID.flatMap({ draftManager.loadFront(for: $0) }) {
+                                    CardImageSharing.share(front, snapshot: snapshot, draftManager: draftManager)
+                                }
+                            }
                         )
                     }
                 }
@@ -441,6 +471,12 @@ struct CardTileView: View {
     let loadImage: () -> UIImage?
     let onOpen: () -> Void
     let onDelete: () -> Void
+    // Drafts only: shows a copy button in the lower-right corner (mirroring
+    // the trash button on the left).
+    var onDuplicate: (() -> Void)? = nil
+    // Drafts only: shares the front as a watermarked picture, same as on a
+    // Sent card (only passed once the draft has a styled front).
+    var onShare: (() -> Void)? = nil
 
     @State private var image: UIImage? = nil
     @State private var reactions: [CardReaction] = []
@@ -493,7 +529,7 @@ struct CardTileView: View {
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
-            .padding(.leading, hasWhiteBorder ? 18 : 8)
+            .padding(.leading, hasWhiteBorder ? 12 : 8)
             .padding(.bottom, hasWhiteBorder ? 16 : 8)
         }
         // Reaction/opened and reply summary — same corner-inset logic
@@ -501,6 +537,29 @@ struct CardTileView: View {
         // a baked-in "Classic" border the same way.
         .overlay(alignment: .bottomTrailing) {
             HStack(spacing: 4) {
+                if let onShare {
+                    Button(action: onShare) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(.white)
+                            .frame(width: circleSize, height: circleSize)
+                            .background(Color.brandBlue)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Share cardfront")
+                }
+                if let onDuplicate {
+                    Button(action: onDuplicate) {
+                        Image(systemName: "doc.on.doc.fill")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(.white)
+                            .frame(width: circleSize, height: circleSize)
+                            .background(Color.brandBlue)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
                 if showsReplyBadges {
                     // One circle: the latest reaction if there is one, else the
                     // eyes once the card has been opened, else nothing.
@@ -528,7 +587,7 @@ struct CardTileView: View {
                     }
                 }
             }
-            .padding(.trailing, hasWhiteBorder ? 18 : 8)
+            .padding(.trailing, hasWhiteBorder ? 12 : 8)
             .padding(.bottom, hasWhiteBorder ? 16 : 8)
         }
         .task(id: snapshot.lastModified) {

@@ -33,7 +33,17 @@ private struct ExtrudedBigWordText: View {
     // visible thickness (which is outlineWidth, since the white stroke's
     // line width straddles the glyph edge and only its outer half shows).
     private var outerBorderWidth: CGFloat { outlineWidth * 4 / 3 }  // doubled from 2/3
-    private var outerBorderColor: CGColor { UIColor(Color.greetingsBlueDark).cgColor }
+    private var outerBorderColor: CGColor { UIColor(GreetingsCustomColorRules.shadowForOthers).cgColor }
+    // The drop's own edge: white around the charcoal drop, otherwise the same
+    // charcoal as the outer ring.
+    private var dropEdgeColor: CGColor {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        UIColor(shadeColor).getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        UIColor(GreetingsCustomColorRules.shadowForOthers).getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        let isCharcoalDrop = a1 > 0 && abs(r1 - r2) < 0.01 && abs(g1 - g2) < 0.01 && abs(b1 - b2) < 0.01
+        return isCharcoalDrop ? UIColor.white.cgColor : outerBorderColor
+    }
 
     // First letter of each word is rendered 10% larger, with its baseline
     // counter-shifted by half the capHeight difference so it lands centered
@@ -202,7 +212,9 @@ private struct ExtrudedBigWordText: View {
                 // Note: this translate happens after the context's y-flip
                 // above, so a positive dy here would push the layer UP the
                 // screen — negate it to get the intended down-right offset.
-                for i in stride(from: depthSteps, through: 1, by: -1) {
+                // A clear shade (Drop: none) skips the whole extrusion, edge included.
+                let hasDrop = UIColor(shadeColor).cgColor.alpha > 0
+                for i in stride(from: depthSteps, through: hasDrop ? 1 : depthSteps + 1, by: -1) {
                     let t = CGFloat(i) / CGFloat(depthSteps)
                     cg.saveGState()
                     cg.translateBy(x: depthReachX * t, y: -depthReachY * t)
@@ -213,7 +225,7 @@ private struct ExtrudedBigWordText: View {
                         // same width/pass as before (just a color swap).
                         cg.setLineWidth(outlineWidth * 2)
                         cg.setLineJoin(.round)
-                        cg.setStrokeColor(outerBorderColor)
+                        cg.setStrokeColor(dropEdgeColor)
                         cg.setTextDrawingMode(.fillStroke)
                     } else {
                         cg.setTextDrawingMode(.fill)
@@ -458,6 +470,11 @@ struct GreetingsCaptionView: View {
     // backgroundOpacity, so the script stays legible even when the badge's
     // own background is faded out or set to .transparent.
     var scriptBorderColor: Color = .clear
+    // Draw only one of the two elements (the other keeps its layout space but
+    // is invisible) — used to render each element as its own bitmap so they
+    // can be dragged independently, then composited back in the same z-order.
+    var showScript: Bool = true
+    var showBigWord: Bool = true
 
     var body: some View {
         let g = GreetingsGeometry(word: word, scriptText: rawScriptText, fontName: GreetingsGeometry.bigWordFontName, bigWordFontSize: bigWordFontSize, scriptFontSize: scriptFontSize, isLandscape: isLandscape, printScale: printScale)
@@ -509,7 +526,7 @@ struct GreetingsCaptionView: View {
                 // background color at a fixed 100% opacity regardless of
                 // backgroundOpacity, so the script stays legible even when
                 // the badge background is faded or .transparent.
-                let borderThickness = g.scriptFontSize * 0.08
+                let borderThickness = g.scriptFontSize * 0.08 * 0.6   // 60% of the original thickness
                 ForEach(Array(stride(from: 0.0, to: 360.0, by: 15.0)), id: \.self) { angle in
                     let rad = angle * .pi / 180
                     Text(scriptText)
@@ -544,6 +561,7 @@ struct GreetingsCaptionView: View {
                 // more of a smaller big word. Rather than re-deriving the
                 // pull as a function of word length, just guarantee the
                 // script always paints on top when they do overlap.
+                .opacity(showScript ? 1 : 0)
                 .zIndex(1)
 
             ExtrudedBigWordText(
@@ -560,7 +578,7 @@ struct GreetingsCaptionView: View {
             )
             // A blank Marquee draws nothing but still occupies the layout the
             // fallback word would, so the badge keeps its normal, stable size.
-            .opacity(g.wordIsBlank ? 0 : 1)
+            .opacity((g.wordIsBlank || !showBigWord) ? 0 : 1)
             .padding(.top, 0)
             // Trims ExtrudedBigWordText's own internal bottom pad (bigWordPad,
             // computed above) — was previously a hardcoded -175/-155 that
@@ -591,17 +609,29 @@ private struct GreetingsBadgeRenderKey: Equatable {
     let word: String
     let scriptText: String
     let presetID: String
+    // Hex of the picked color ("" unless the custom scheme is in use) so a new
+    // color re-renders the cached bitmap.
+    let customColorKey: String
+    let customDropKey: String
     let fixedPosition: GreetingsFixedPosition
     let badgeColorChoice: GreetingsBadgeColor
     let scriptColorChoice: GreetingsScriptColor?
+    let scriptCustomKey: String
     let haloEnabled: Bool
+    let haloChoice: TextOverlay.HaloChoice
     let isLandscape: Bool
+    let scriptSizePt: CGFloat?
+    let bigWordHeightInches: CGFloat?
+    let bannerIsLegacy: Bool
+    let scriptOffset: CGSize
+    let bigWordOffset: CGSize
 }
 
 struct GreetingsCaptionItemView: View {
     @Binding var overlay: GreetingsOverlay
     let canvasSize: CGSize
     let isSelected: Bool
+    var onMovingChanged: (Bool) -> Void = { _ in }
     let onSelect: () -> Void
 
     // The badge is rendered once as a bitmap at the canonical print
@@ -612,6 +642,17 @@ struct GreetingsCaptionItemView: View {
     @State private var renderedSize: CGSize = .zero
     @State private var renderedKey: GreetingsBadgeRenderKey?
 
+    // Dragging the words inside the banner. The two elements are rendered as
+    // separate banner-size layers (GreetingsBadgeRenderer.renderLayers); while
+    // a drag is live (and until the combined bitmap catches up afterwards)
+    // those layers are shown, each shifted by its own live offset.
+    private enum DragTarget { case script, group }
+    @State private var liveGroup: CGSize?
+    @State private var layers: GreetingsBadgeRenderer.Layers?
+    @State private var dragTarget: DragTarget?
+    @State private var dragStartOffset: CGSize = .zero
+    @State private var liveOffsets: (script: CGSize, bigWord: CGSize)?
+
     private var isLandscape: Bool { canvasSize.width >= canvasSize.height }
     private var referenceWidth: CGFloat { isLandscape ? 2775 : 1875 }
     // Canonical-print-pixels-per-canvas-point — scales the print-resolution
@@ -619,16 +660,163 @@ struct GreetingsCaptionItemView: View {
     private var displayScale: CGFloat { canvasSize.width / referenceWidth }
 
     private var currentKey: GreetingsBadgeRenderKey {
-        GreetingsBadgeRenderKey(word: overlay.word, scriptText: overlay.scriptText, presetID: overlay.presetID, fixedPosition: overlay.fixedPosition, badgeColorChoice: overlay.badgeColorChoice, scriptColorChoice: overlay.scriptColorChoice, haloEnabled: overlay.haloEnabled, isLandscape: isLandscape)
+        GreetingsBadgeRenderKey(word: overlay.word, scriptText: overlay.scriptText, presetID: overlay.presetID, customColorKey: overlay.presetID == GreetingsPreset.customID ? overlay.customColor.hexKey : "", customDropKey: overlay.presetID == GreetingsPreset.customID ? (overlay.customDrop?.rawValue ?? "auto") : "", fixedPosition: overlay.fixedPosition, badgeColorChoice: overlay.badgeColorChoice, scriptColorChoice: overlay.scriptColorChoice, scriptCustomKey: overlay.scriptCustomColor?.hexKey ?? "", haloEnabled: overlay.haloEnabled, haloChoice: overlay.haloChoice, isLandscape: isLandscape, scriptSizePt: overlay.scriptSizePt, bigWordHeightInches: overlay.bigWordHeightInches, bannerIsLegacy: overlay.bannerIsLegacy, scriptOffset: overlay.scriptOffset, bigWordOffset: overlay.bigWordOffset)
+    }
+
+    private var usableLayers: GreetingsBadgeRenderer.Layers? {
+        guard let l = layers, l.key == GreetingsBadgeRenderer.layersKey(overlay: overlay, isLandscape: isLandscape) else { return nil }
+        return l
+    }
+
+    // Offsets in effect right now (print px), clamped to the banner.
+    private func effectiveOffsets(_ l: GreetingsBadgeRenderer.Layers) -> (script: CGSize, bigWord: CGSize) {
+        if let live = liveOffsets { return live }
+        return (GreetingsBadgeRenderer.clamp(overlay.scriptOffset, bounds: l.scriptBounds, banner: l.size),
+                GreetingsBadgeRenderer.clamp(overlay.bigWordOffset, bounds: l.bigWordBounds, banner: l.size))
+    }
+
+    // --- Geometry helpers (all in print-canvas px unless noted) ---
+    private var canvasPx: CGSize { CGSize(width: referenceWidth, height: referenceWidth * canvasSize.height / canvasSize.width) }
+    private var rotationRad: CGFloat { CGFloat(overlay.fixedPosition.rotationDegrees(isLandscape: isLandscape)) * .pi / 180 }
+    private var baseCenter: CGPoint {
+        let size = usableLayers?.size ?? (renderedKey == currentKey ? renderedSize : fallbackSize)
+        return overlay.fixedPosition.center(badgeSize: size, canvasSize: canvasPx)
+    }
+    private var groupOffsetNow: CGSize { liveGroup ?? overlay.groupOffset }
+
+    /// Banner-local px -> canvas points (rotate about the banner centre, then place).
+    private func bannerToCanvas(_ banner: CGSize, center: CGPoint) -> CGAffineTransform {
+        CGAffineTransform(translationX: -banner.width * displayScale / 2, y: -banner.height * displayScale / 2)
+            .concatenating(CGAffineTransform(rotationAngle: rotationRad))
+            .concatenating(CGAffineTransform(translationX: center.x * displayScale, y: center.y * displayScale))
+    }
+
+    /// Rotates a canvas-space vector into banner-local axes.
+    private func toLocal(_ v: CGSize) -> CGSize {
+        let c = cos(rotationRad), s = sin(rotationRad)
+        return CGSize(width: v.width * c + v.height * s, height: -v.width * s + v.height * c)
+    }
+
+    // Touchable area (canvas points): just the two elements' own boxes (a
+    // little padded), so touches elsewhere still reach the photo underneath.
+    private func hitPath(_ l: GreetingsBadgeRenderer.Layers) -> Path {
+        let off = effectiveOffsets(l)
+        var path = Path()
+        func add(_ b: CGRect?, _ o: CGSize, _ pad: CGFloat) {
+            guard let b else { return }
+            let r = b.offsetBy(dx: o.width, dy: o.height).insetBy(dx: -pad, dy: -pad)
+            path.addRect(CGRect(x: r.minX * displayScale, y: r.minY * displayScale, width: r.width * displayScale, height: r.height * displayScale))
+        }
+        add(l.bigWordBounds, off.bigWord, 12)
+        add(l.scriptBounds, off.script, 24)
+        let center = CGPoint(x: baseCenter.x + groupOffsetNow.width, y: baseCenter.y + groupOffsetNow.height)
+        return path.applying(bannerToCanvas(l.size, center: center))
+    }
+
+    /// Group offset limited so the words (both elements, tilt included) stay
+    /// inside the safe zone (0.5in from the card edge).
+    private func clampGroup(_ offset: CGSize, _ l: GreetingsBadgeRenderer.Layers, _ off: (script: CGSize, bigWord: CGSize)) -> CGSize {
+        var union: CGRect?
+        if let b = l.bigWordBounds { union = b.offsetBy(dx: off.bigWord.width, dy: off.bigWord.height) }
+        if let b = l.scriptBounds {
+            let r = b.offsetBy(dx: off.script.width, dy: off.script.height)
+            union = union.map { $0.union(r) } ?? r
+        }
+        guard let u = union else { return .zero }
+        let c = cos(rotationRad), s = sin(rotationRad)
+        let base = baseCenter
+        var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
+        var minY = CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
+        for p in [CGPoint(x: u.minX, y: u.minY), CGPoint(x: u.maxX, y: u.minY), CGPoint(x: u.minX, y: u.maxY), CGPoint(x: u.maxX, y: u.maxY)] {
+            let dx = p.x - l.size.width / 2, dy = p.y - l.size.height / 2
+            let x = base.x + dx * c - dy * s, y = base.y + dx * s + dy * c
+            minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+        }
+        let inset = GreetingsBadgeRenderer.cardEdgeClearance
+        func limit(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat { lo <= hi ? min(max(v, lo), hi) : 0 }
+        return CGSize(width: limit(offset.width, inset - minX, canvasPx.width - inset - maxX),
+                      height: limit(offset.height, inset - minY, canvasPx.height - inset - maxY))
+    }
+
+    /// Script offset limited to the banner AND the safe zone (0.5in from the
+    /// card edge, tilt included): the banner is roomier than the safe zone.
+    private func scriptClamped(_ moved: CGSize, _ l: GreetingsBadgeRenderer.Layers) -> CGSize {
+        var o = GreetingsBadgeRenderer.clamp(moved, bounds: l.scriptBounds, banner: l.size)
+        guard let b = l.scriptBounds else { return o }
+        let c = cos(rotationRad), s = sin(rotationRad)
+        let center = CGPoint(x: baseCenter.x + groupOffsetNow.width, y: baseCenter.y + groupOffsetNow.height)
+        let inset = GreetingsBadgeRenderer.cardEdgeClearance
+        for _ in 0..<4 {
+            let r = b.offsetBy(dx: o.width, dy: o.height)
+            var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
+            var minY = CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
+            for p in [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.maxX, y: r.maxY)] {
+                let dx = p.x - l.size.width / 2, dy = p.y - l.size.height / 2
+                let x = center.x + dx * c - dy * s, y = center.y + dx * s + dy * c
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+            let cx = max(inset - minX, 0) - max(maxX - (canvasPx.width - inset), 0)
+            let cy = max(inset - minY, 0) - max(maxY - (canvasPx.height - inset), 0)
+            if abs(cx) < 0.5 && abs(cy) < 0.5 { break }
+            let lc = toLocal(CGSize(width: cx, height: cy))
+            o = GreetingsBadgeRenderer.clamp(CGSize(width: o.width + lc.width, height: o.height + lc.height), bounds: l.scriptBounds, banner: l.size)
+        }
+        return o
+    }
+
+    private func dragGesture() -> some Gesture {
+        DragGesture(minimumDistance: 3)
+            .onChanged { v in
+                guard let l = usableLayers else { return }
+                if dragTarget == nil {
+                    // "greetings from" sits on top, so it wins where they overlap.
+                    let off = effectiveOffsets(l)
+                    let d = toLocal(CGSize(width: v.startLocation.x / displayScale - (baseCenter.x + groupOffsetNow.width),
+                                           height: v.startLocation.y / displayScale - (baseCenter.y + groupOffsetNow.height)))
+                    let p = CGPoint(x: d.width + l.size.width / 2, y: d.height + l.size.height / 2)
+                    if let b = l.scriptBounds, b.offsetBy(dx: off.script.width, dy: off.script.height).insetBy(dx: -24, dy: -24).contains(p) {
+                        dragTarget = .script; dragStartOffset = off.script
+                        liveOffsets = off
+                    } else if let b = l.bigWordBounds, b.offsetBy(dx: off.bigWord.width, dy: off.bigWord.height).insetBy(dx: -12, dy: -12).contains(p) {
+                        // The big word carries the whole badge (the phrase keeps its place relative to it).
+                        dragTarget = .group; dragStartOffset = overlay.groupOffset
+                        liveGroup = overlay.groupOffset
+                    } else {
+                        return
+                    }
+                    onSelect()
+                }
+                let t = CGSize(width: v.translation.width / displayScale, height: v.translation.height / displayScale)
+                switch dragTarget {
+                case .script:
+                    guard var live = liveOffsets else { return }
+                    let lt = toLocal(t)
+                    let moved = CGSize(width: dragStartOffset.width + lt.width, height: dragStartOffset.height + lt.height)
+                    live.script = scriptClamped(moved, l)
+                    liveOffsets = live
+                case .group:
+                    let moved = CGSize(width: dragStartOffset.width + t.width, height: dragStartOffset.height + t.height)
+                    liveGroup = clampGroup(moved, l, effectiveOffsets(l))
+                case nil: break
+                }
+            }
+            .onEnded { _ in
+                switch dragTarget {
+                case .script:
+                    if let live = liveOffsets { overlay.scriptOffset = live.script }
+                case .group:
+                    if let g = liveGroup { overlay.groupOffset = g }
+                    liveGroup = nil
+                case nil: break
+                }
+                dragTarget = nil
+            }
     }
 
     // Only used as a placeholder to solve initial placement for the very
     // first frame, before the real bitmap (and its exact size) is ready.
     private var fallbackSize: CGSize {
-        let scriptFontSize = GreetingsGeometry.scriptFontSize(for: overlay.scriptText, isLandscape: isLandscape, scale: 1.0)
-        let bigWordFontSize = GreetingsGeometry.bigWordFontSize(forLetterHeight: 225, maxBadgeWidth: referenceWidth - 2 * GreetingsBadgeRenderer.cardEdgeClearance, word: overlay.word, scriptText: overlay.scriptText, fontName: GreetingsGeometry.bigWordFontName, scriptFontSize: scriptFontSize, isLandscape: isLandscape, printScale: 1.0)
-        let geometry = GreetingsGeometry(word: overlay.word, scriptText: overlay.scriptText, fontName: GreetingsGeometry.bigWordFontName, bigWordFontSize: bigWordFontSize, scriptFontSize: scriptFontSize, isLandscape: isLandscape, printScale: 1.0, isTilt: overlay.fixedPosition.isTilt)
-        return geometry.estimatedBadgeSize()
+        return overlay.estimatedBannerSize(isLandscape: isLandscape)
     }
 
     var body: some View {
@@ -637,70 +825,39 @@ struct GreetingsCaptionItemView: View {
         // clearance from the card's left/right edges is guaranteed by the
         // rotated-bounding-box math in GreetingsFixedPosition.center(...),
         // not by artificially widening the badge itself.
-        let center = overlay.fixedPosition.center(badgeSize: printSize, canvasSize: CGSize(width: referenceWidth, height: referenceWidth * canvasSize.height / canvasSize.width))
-        let isTiltPos = overlay.fixedPosition.isTilt
-        let isCorner = overlay.fixedPosition == .corner
+        let baseC = overlay.fixedPosition.center(badgeSize: printSize, canvasSize: CGSize(width: referenceWidth, height: referenceWidth * canvasSize.height / canvasSize.width))
+        let center = CGPoint(x: baseC.x + groupOffsetNow.width, y: baseC.y + groupOffsetNow.height)
         let rotationDeg = overlay.fixedPosition.rotationDegrees(isLandscape: isLandscape)
-        let theta = rotationDeg * .pi / 180
 
-        // Tilt's background "ribbon" is positioned/sized independently of
-        // the text — the text's own `center` (above) is already solved to
-        // guarantee 0.5in clearance from the card's left/right edges (see
-        // GreetingsFixedPosition.center()); the ribbon instead centers
-        // itself on the card's own horizontal midpoint and is widened just
-        // enough that its rotated footprint bleeds off both edges. `t` is
-        // the shift (print-scale, along the ribbon's own rotated axis)
-        // between the two centers — applied as a live `.offset` on the text
-        // image so one shared rotation/position transform serves both.
-        let t: CGFloat = isTiltPos ? (referenceWidth / 2 - center.x) / cos(theta) : 0
-        let ribbonCenter = CGPoint(x: center.x + t * cos(theta), y: center.y + t * sin(theta))
-
-        // Corner position only: ribbon + the exposed top-left corner as ONE
-        // filled path in canvas space, under the badge. (The ribbon's own
-        // rectangle below is then left clear so the two don't double up.)
-        let cornerRibbonWidth = (referenceWidth + 300 - printSize.height * abs(sin(theta))) / abs(cos(theta))
-        let cornerBackground = GreetingsCornerBackgroundShape(
-            ribbonCenter: CGPoint(x: ribbonCenter.x * displayScale, y: ribbonCenter.y * displayScale),
-            ribbonSize: CGSize(width: cornerRibbonWidth * displayScale, height: printSize.height * displayScale),
-            theta: CGFloat(theta),
-            overshoot: 300 * displayScale,
-            tuck: 2 * displayScale
-        )
-        .fill(overlay.badgeColorChoice.color.opacity(overlay.backgroundOpacity))
-        .frame(width: canvasSize.width, height: canvasSize.height)
-        .allowsHitTesting(false)
-
+        let showLayers = liveOffsets != nil && usableLayers != nil
         let badgeLayer = Group {
-            if let img = renderedImage, renderedKey == currentKey {
-                let w = renderedSize.width * displayScale
-                let h = renderedSize.height * displayScale
-                // Centered badges get a background that spans the full card
-                // width — the badge content (image) stays its own natural
-                // size, centered within that wider background, rather than
-                // being stretched to fill it. Tilt gets a similarly wide
-                // background (the bleeding ribbon), computed to guarantee
-                // edge-to-edge coverage once rotated.
-                // +150 (0.5in print-scale) overshoot on each side beyond the
-                // exact minimum — the bare-minimum width just barely grazes
-                // the edges with zero margin, vulnerable to rounding;
-                // overshooting is free since the excess is simply clipped
-                // off-canvas.
-                let ribbonWidthPrintScale = (referenceWidth + 300 - renderedSize.height * abs(sin(theta))) / abs(cos(theta))
-                let bgWidth: CGFloat = overlay.fixedPosition == .center
-                    ? canvasSize.width
-                    : (isTiltPos ? ribbonWidthPrintScale * displayScale : w)
+            if showLayers || (renderedImage != nil && renderedKey == currentKey) {
+                let shownSize = showLayers ? usableLayers!.size : renderedSize
+                let w = shownSize.width * displayScale
+                let h = shownSize.height * displayScale
+                // No background is drawn (banners are always transparent): the
+                // invisible banner just gives the words room to be arranged.
                 ZStack {
-                    // Live background layer — responds to the opacity
-                    // slider instantly, no re-render of the cached bitmap
-                    // (which holds only the letters/script) needed.
-                    Rectangle().fill(isCorner ? Color.clear : overlay.badgeColorChoice.color.opacity(overlay.backgroundOpacity))
-                        .frame(width: bgWidth, height: h)
-                    Image(uiImage: img)
-                        .resizable()
-                        .frame(width: w, height: h)
-                        .offset(x: -t * displayScale)
+                    Group {
+                        if showLayers, let l = usableLayers {
+                            let off = effectiveOffsets(l)
+                            ZStack {
+                                // Big word underneath, "greetings from" on top.
+                                Image(uiImage: l.bigWord).resizable().frame(width: w, height: h)
+                                    .offset(x: off.bigWord.width * displayScale, y: off.bigWord.height * displayScale)
+                                Image(uiImage: l.script).resizable().frame(width: w, height: h)
+                                    .offset(x: off.script.width * displayScale, y: off.script.height * displayScale)
+                            }
+                            .frame(width: w, height: h)
+                        } else if let img = renderedImage {
+                            Image(uiImage: img)
+                                .resizable()
+                                .frame(width: w, height: h)
+                        }
+                    }
+                    .frame(width: w, height: h)
                 }
-                .frame(width: bgWidth, height: h)
+                .frame(width: w, height: h)
             } else {
                 Color.clear.frame(width: 1, height: 1)
             }
@@ -712,25 +869,50 @@ struct GreetingsCaptionItemView: View {
                 .padding(-4)
         )
         .rotationEffect(Angle(degrees: rotationDeg))
-        .position(x: ribbonCenter.x * displayScale, y: ribbonCenter.y * displayScale)
+        .position(x: center.x * displayScale, y: center.y * displayScale)
         .onTapGesture { onSelect() }
+        .overlay(
+            Color.clear
+                .contentShape(usableLayers.map { hitPath($0) } ?? Path())
+                .gesture(dragGesture(), including: (isSelected && usableLayers != nil) ? .all : .none)
+                // Only grab touches while selected; otherwise a tap on the
+                // badge must reach onTapGesture above to open its controls.
+                .allowsHitTesting(isSelected && usableLayers != nil)
+        )
 
-        Group {
-            if isCorner {
-                ZStack(alignment: .topLeading) {
-                    cornerBackground
-                    badgeLayer
-                }
-                .frame(width: canvasSize.width, height: canvasSize.height)
-            } else {
-                badgeLayer
-            }
-        }
+        badgeLayer
+        .onChange(of: dragTarget != nil) { _, moving in onMovingChanged(moving) }
         .task(id: currentKey) {
-            guard let result = GreetingsBadgeRenderer.render(overlay: overlay, isLandscape: isLandscape) else { return }
+            guard let result = GreetingsBadgeRenderer.render(overlay: overlay, isLandscape: isLandscape, scale: GreetingsBadgeRenderer.editorScale) else { return }
             renderedImage = result.image
             renderedSize = result.size
             renderedKey = currentKey
+            if dragTarget == nil { liveOffsets = nil }
+        }
+        .task(id: GreetingsBadgeRenderer.layersKey(overlay: overlay, isLandscape: isLandscape) + (isSelected ? "|sel" : "")) {
+            // The per-element layers are only needed to drag, i.e. while this
+            // banner is selected; wait a beat so slider/typing changes don't
+            // re-render them on every tick.
+            guard isSelected else { return }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
+            layers = GreetingsBadgeRenderer.renderLayers(overlay: overlay, isLandscape: isLandscape, scale: GreetingsBadgeRenderer.editorScale)
+        }
+        // When the editor closes (Save, Close, or tapping away): if the words were stretched
+        // past the allowed area, move the badge back inside.
+        .onChange(of: isSelected) { was, now in
+            if was && !now { snapIntoSafeZone() }
+        }
+    }
+
+    /// Moves the whole badge (groupOffset) back inside the safe zone (0.5in from the card edge)
+    /// if the words now stick out of it. If the words are bigger than the zone on an axis,
+    /// nothing can fit, so the badge goes back to its default spot on that axis.
+    private func snapIntoSafeZone() {
+        guard dragTarget == nil, let l = usableLayers else { return }
+        let snapped = clampGroup(overlay.groupOffset, l, effectiveOffsets(l))
+        if abs(snapped.width - overlay.groupOffset.width) > 0.5 || abs(snapped.height - overlay.groupOffset.height) > 0.5 {
+            withAnimation(.easeOut(duration: 0.2)) { overlay.groupOffset = snapped }
         }
     }
 }
@@ -800,10 +982,8 @@ struct GreetingsColorSwatch: View {
 
 struct GreetingsCaptionEditPanel: View {
     @Binding var overlay: GreetingsOverlay
-    // Whether the photo gap shows a mirrored reflection of the front
-    // layer's own top edge, or just the plain back layer — only really
-    // visible with Tilt, which is why its toggle sits next to that button.
-    @Binding var photoMirrorEnabled: Bool
+    // Card orientation — needed to show an old banner's script size on its slider.
+    var isLandscape: Bool = false
     // "Put subject in front" — whether a cutout already exists (button reads
     // as active/toggled-on) and whether one is currently being computed
     // (button shows a spinner and ignores taps meanwhile). The actual
@@ -847,7 +1027,7 @@ struct GreetingsCaptionEditPanel: View {
                         // Nothing is highlighted until the user explicitly
                         // taps a swatch — until then the scheme's own
                         // default color is in effect but unmarked here.
-                        let isSelected = overlay.scriptColorChoice == choice
+                        let isSelected = overlay.scriptCustomColor == nil && overlay.scriptColorChoice == choice
                         Circle()
                             .fill(choice.color)
                             .frame(width: 24, height: 24)
@@ -856,9 +1036,27 @@ struct GreetingsCaptionEditPanel: View {
                                     .stroke(Color.primary.opacity(isSelected ? 0.8 : 0.15),
                                             lineWidth: isSelected ? 2.5 : 1)
                             )
-                            .onTapGesture { overlay.scriptColorChoice = choice }
+                            .onTapGesture { overlay.scriptColorChoice = choice; overlay.scriptCustomColor = nil }
                     }
-                    Button("Halo") { overlay.haloEnabled.toggle() }
+                    SwatchColorPicker(selection: Binding(
+                        get: { overlay.scriptCustomColor ?? overlay.scriptColorChoice?.color ?? .greetingsScriptYellow },
+                        set: { overlay.scriptCustomColor = $0 }
+                    ), supportsOpacity: false)
+                    .frame(width: 24, height: 24)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(Color.primary.opacity(overlay.scriptCustomColor != nil ? 0.8 : 0.15),
+                                             lineWidth: overlay.scriptCustomColor != nil ? 2.5 : 1))
+                    Button(action: { overlay.cycleHalo() }) {
+                        HStack(spacing: 5) {
+                            Text("Halo")
+                            if overlay.haloEnabled {
+                                Circle()
+                                    .fill(overlay.scriptHaloColor)
+                                    .frame(width: 10, height: 10)
+                                    .overlay(Circle().stroke(Color.gray.opacity(0.7), lineWidth: 1))
+                            }
+                        }
+                    }
                         .font(.system(size: 13, weight: .semibold))
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 16)
@@ -883,7 +1081,7 @@ struct GreetingsCaptionEditPanel: View {
 
             // Row 2: Color Options
             HStack(spacing: 8) {
-                Text("Color Options").font(.caption).foregroundColor(.secondary)
+                Text("Colors").font(.caption).foregroundColor(.secondary)
                 ForEach(GreetingsPreset.all) { preset in
                     GreetingsColorSwatch(preset: preset, isSelected: preset.id == overlay.presetID)
                         .onTapGesture {
@@ -892,13 +1090,58 @@ struct GreetingsCaptionEditPanel: View {
                             // to the default yellow swatch (kept selected,
                             // not nil, so halo stays in effect).
                             overlay.scriptColorChoice = .yellow
+                            overlay.scriptCustomColor = nil
                         }
+                }
+                // Any color: the big word takes it, with a deep shadow and an
+                // outline chosen automatically (see GreetingsPreset.custom).
+                SwatchColorPicker(selection: Binding(
+                    get: { overlay.customColor },
+                    set: { newColor in
+                        overlay.customColor = newColor
+                        overlay.customDrop = nil          // a new color re-picks the drop automatically
+                        overlay.presetID = GreetingsPreset.customID
+                        overlay.scriptColorChoice = .yellow
+                        overlay.scriptCustomColor = nil
+                    }
+                ), supportsOpacity: false)
+                .frame(width: 44, height: 44)
+                .background(Color(.secondarySystemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 999))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 999)
+                        .stroke(overlay.presetID == GreetingsPreset.customID ? Color.accentColor : Color.gray.opacity(0.25),
+                                lineWidth: overlay.presetID == GreetingsPreset.customID ? 2.5 : 1)
+                )
+
+                // Drop: roundabout through the three drop shadows for a custom
+                // color (charcoal, red, near-white); the dot shows the current
+                // one (no dot and grey = no drop). Same pill as the caption Halo button. Starts on the
+                // automatic pick.
+                if overlay.presetID == GreetingsPreset.customID {
+                    let current = overlay.customDrop ?? GreetingsPreset.automaticDrop(for: overlay.customColor)
+                    Button(action: { overlay.customDrop = current.next }) {
+                        HStack(spacing: 5) {
+                            Text("3D")
+                            if current != .none {
+                                Circle()
+                                    .fill(current.color)
+                                    .frame(width: 10, height: 10)
+                                    .overlay(Circle().stroke(Color.gray.opacity(0.7), lineWidth: 1))
+                            }
+                        }
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 16)
+                    .frame(height: 30)
+                    .background(current != .none ? Color.accentColor : Color(.secondarySystemBackground))
+                    .foregroundColor(current != .none ? .white : .primary)
+                    .cornerRadius(999)
                 }
             }
 
-            // Row 3: Position — one segmented control (Center / Tilt /
-            // Corner) and the Mirror toggle (only really visible with Tilt),
-            // all on one line.
+            // Row 3: Position — one segmented control (Level / Tilt).
             HStack(spacing: 8) {
                 CompactSegmentedControl(
                     options: GreetingsFixedPosition.allCases.map(\.displayName),
@@ -911,15 +1154,6 @@ struct GreetingsCaptionEditPanel: View {
                         }
                     )
                 )
-                Text("Mirror").font(.caption).foregroundColor(.secondary)
-                Button(action: { photoMirrorEnabled.toggle() }) {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 13, weight: .medium))
-                }
-                .frame(width: 30, height: 30)
-                .background(photoMirrorEnabled ? Color.accentColor : Color(.secondarySystemBackground))
-                .foregroundColor(photoMirrorEnabled ? .white : .primary)
-                .cornerRadius(999)
             }
 
             // Row 3b: "Put subject in front" — cuts the photo's main
@@ -948,38 +1182,43 @@ struct GreetingsCaptionEditPanel: View {
                 .disabled(isGeneratingSubjectCutout)
             }
 
-            // Row 4: background opacity — full right (1.0) is fully opaque,
-            // full left (0.0) is a fully clear background — plus badge
-            // background color dots, mutually exclusive (picking one turns
-            // off whichever was previously selected).
+            // Size row: "greetings from" intro (24-42 pt) and the big word's
+            // letter height (0.5-3 in), independent of each other, on one
+            // line. The banner never shrinks below its default size, so
+            // smaller words just sit inside it.
             HStack(spacing: 8) {
-                Text("Background").font(.caption).foregroundColor(.secondary)
-                Slider(value: $overlay.backgroundOpacity, in: 0...1)
-                HStack(spacing: 6) {
-                    ForEach(GreetingsBadgeColor.allCases) { choice in
-                        Group {
-                            if choice == .transparent {
-                                // Color.clear has nothing to visibly fill —
-                                // show the "none" icon instead so this
-                                // option is actually visible as a swatch.
-                                Image(systemName: "circle.slash")
-                                    .font(.system(size: 20))
-                                    .foregroundColor(.secondary)
-                                    .frame(width: 24, height: 24)
-                            } else {
-                                Circle().fill(choice.color)
-                                    .frame(width: 24, height: 24)
-                            }
-                        }
-                        .overlay(
-                            Circle()
-                                .stroke(Color.primary.opacity(overlay.badgeColorChoice == choice ? 0.8 : 0.15),
-                                        lineWidth: overlay.badgeColorChoice == choice ? 2.5 : 1)
-                        )
-                        .onTapGesture { overlay.badgeColorChoice = choice }
-                    }
-                }
+                Text("Intro").font(.caption).foregroundColor(.secondary)
+                Slider(
+                    value: Binding(
+                        get: { Double(overlay.scriptSliderPt(isLandscape: isLandscape)) },
+                        set: { overlay.scriptSizePt = CGFloat($0) }
+                    ),
+                    in: Double(GreetingsSizing.scriptMinPt)...Double(GreetingsSizing.scriptMaxPt)
+                )
+                Text("Banner").font(.caption).foregroundColor(.secondary)
+                Slider(
+                    value: Binding(
+                        get: { min(Double(overlay.bigWordSliderInches), Double(overlay.bigWordFitMaxInches(isLandscape: isLandscape))) },
+                        set: { overlay.bigWordHeightInches = CGFloat($0) }
+                    ),
+                    in: Double(GreetingsSizing.bigMinInches)...max(Double(GreetingsSizing.bigMinInches), Double(overlay.bigWordFitMaxInches(isLandscape: isLandscape)))
+                )
             }
+
+            Button {
+                overlay.scriptOffset = .zero
+                overlay.bigWordOffset = .zero
+                overlay.groupOffset = .zero
+            } label: {
+                Text("Reset positions")
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+            }
+            .background(Color(.secondarySystemBackground))
+            .foregroundColor(.primary)
+            .cornerRadius(999)
+            .disabled(overlay.scriptOffset == .zero && overlay.bigWordOffset == .zero && overlay.groupOffset == .zero)
 
             // Row 5: Done / Delete — on their own line, below the rest of
             // the controls rather than crowding the word-input row.

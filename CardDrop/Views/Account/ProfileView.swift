@@ -10,6 +10,10 @@ struct ProfileView: View {
 
     @State private var showSignOutConfirmation = false
     @State private var showOTPVerification = false
+    #if DEBUG
+    @State private var showTypeSizes = false
+    @State private var typeSizesUnlocked = false
+    #endif
     @State private var showSignInGate = false
     @State private var showRepliesOffChoice = false
     @State private var repliesErrorShown = false
@@ -159,6 +163,13 @@ struct ProfileView: View {
                     }
                 }
 
+                #if DEBUG
+                Section {
+                    Button("Text sizes - as the app shows them (debug)") { typeSizesUnlocked = false; showTypeSizes = true }
+                    Button("Text sizes - at my device setting (debug)") { typeSizesUnlocked = true; showTypeSizes = true }
+                }
+                #endif
+
                 Section {
                     DeleteAccountButton()
                 }
@@ -240,6 +251,15 @@ struct ProfileView: View {
                     .environmentObject(addressBook)
             }
         }
+        #if DEBUG
+        .overlay {
+            if showTypeSizes {
+                TypeSizesDialog(unlocked: typeSizesUnlocked) { showTypeSizes = false }
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: showTypeSizes)
+        #endif
         .sheet(isPresented: $showSignInGate) {
             SubscribeGateView(onSuccess: { showSignInGate = false })
                 .environmentObject(authManager)
@@ -380,3 +400,78 @@ struct ProfileView: View {
         .environmentObject(DraftManager())
         .environmentObject(AddressBookManager())
 }
+
+#if DEBUG
+// Debug only: every system text style, in each weight from bold to light, named by style and weight.
+private struct TypeSizesDialog: View {
+    // false = the app's own lock (what screens really show); true = the device's Text Size setting.
+    let unlocked: Bool
+    let onClose: () -> Void
+
+    private let styles: [(String, Font)] = [
+        ("largeTitle", .largeTitle), ("title", .title), ("title2", .title2), ("title3", .title3),
+        ("headline", .headline), ("body", .body), ("callout", .callout), ("subheadline", .subheadline),
+        ("footnote", .footnote), ("caption", .caption), ("caption2", .caption2)
+    ]
+
+    private let weights: [(String, Font.Weight)] = [
+        ("bold", .bold), ("semibold", .semibold), ("medium", .medium), ("regular", .regular), ("light", .light)
+    ]
+
+    // The device's real Text Size setting. The app locks every screen to .large, so this
+    // dialog sets it back explicitly: the named styles below then show their true size
+    // for this device.
+    private var systemSize: DynamicTypeSize {
+        unlocked ? (DynamicTypeSize(UIApplication.shared.preferredContentSizeCategory) ?? .large) : .large
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.35).ignoresSafeArea()
+                .onTapGesture(perform: onClose)
+            VStack(spacing: 12) {
+                Text("Text sizes")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundColor(.primary)
+                    .multilineTextAlignment(.center)
+                Text(unlocked
+                     ? "At your device's text size: \(String(describing: systemSize))"
+                     : "As the app shows them (locked to large)")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundColor(.primary)
+                    .multilineTextAlignment(.center)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        ForEach(styles, id: \.0) { name, font in
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(weights, id: \.0) { weightName, weight in
+                                    Text("\(name) \(weightName)")
+                                        .font(font.weight(weight))
+                                        .dynamicTypeSize(systemSize)
+                                        .foregroundColor(.primary)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 520)
+                Button(action: onClose) {
+                    Text("OK")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.brandBlue)
+                        .foregroundColor(.white)
+                        .cornerRadius(999)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+            }
+            .padding(24)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .padding(.horizontal, 32)
+        }
+    }
+}
+#endif

@@ -6,10 +6,14 @@ enum PostcardOrderServiceError: LocalizedError {
     // The server refused the order itself (flagged content, suspension):
     // trying again won't change that, so the caller words it differently.
     case refused(String)
+    // Another account already owns this card's id (practically only a copied draft
+    // folder); the caller gives the draft a new id and asks the user to try again.
+    case cardIDTaken
 
     var errorDescription: String? {
         switch self {
         case .other(let message), .refused(let message): return message
+        case .cardIDTaken: return "Something went wrong on our end. Please try again."
         }
     }
 }
@@ -209,6 +213,9 @@ enum PostcardOrderService {
                 let parts = [base] + ModerationService.sendDetails(body.flagged ?? [])
                     + (ModerationService.warningMessage(body.warning).map { [$0] } ?? [])
                 return .refused(parts.joined(separator: "\n\n"))
+            }
+            if body.error == "card_id_taken" {
+                return .cardIDTaken
             }
             if body.error == "suspended" {
                 return .refused("Your account has been suspended. Contact support at support@carddropapp.com.")
