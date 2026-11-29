@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import Supabase
 
 struct AuthView: View {
@@ -96,17 +97,16 @@ struct AuthView: View {
         .sheet(isPresented: $showEmailSignIn) {
             EmailSignupView(onSuccess: {})
         }
-        .alert(
+        .appDialog(
             "Couldn't Continue",
             isPresented: Binding(
                 get: { authManager.signInAlertMessage != nil },
                 set: { if !$0 { authManager.signInAlertMessage = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(authManager.signInAlertMessage ?? "")
-        }
+            ),
+            message: authManager.signInAlertMessage ?? "",
+            dismissOnBackdrop: true,
+            actions: [AppDialogAction("OK")]
+        )
     }
 
     // supabase.auth.update(user:) (called by EmailSignupView.createAccount())

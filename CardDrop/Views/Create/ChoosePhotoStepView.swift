@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UniformTypeIdentifiers
 
 // The print-quality thresholds live in PostcardDraft (isImageLowResolutionForPrint),
@@ -284,16 +285,19 @@ struct ChoosePhotoStepView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: showLowResAlert)
-        .alert("Photo Not Allowed", isPresented: $showModerationAlert) {
-            Button("Choose a Different Photo", role: .cancel) { isPickerPresented = true }
-        } message: {
-            Text("That photo may contain \(ModerationService.joinedCategories(flaggedCategories)). Please choose a different one." + (flaggedWarning.map { "\n\n" + $0 } ?? ""))
-        }
-        .alert("Can't Check Photo", isPresented: $showUnavailableAlert) {
-            Button("OK", role: .cancel) { }
-        } message: {
-            Text("We can't check your photo right now. Please try again in a moment.")
-        }
+        .appDialog(
+            "Photo Not Allowed",
+            isPresented: $showModerationAlert,
+            message: "That photo may contain \(ModerationService.joinedCategories(flaggedCategories)). Please choose a different one." + (flaggedWarning.map { "\n\n" + $0 } ?? ""),
+            actions: [AppDialogAction("Choose a Different Photo") { isPickerPresented = true }]
+        )
+        .appDialog(
+            "Can't Check Photo",
+            isPresented: $showUnavailableAlert,
+            message: "We can't check your photo right now. Please try again in a moment.",
+            dismissOnBackdrop: true,
+            actions: [AppDialogAction("OK")]
+        )
     }
 
     // Shared entry point for a picked image, whichever source it came from

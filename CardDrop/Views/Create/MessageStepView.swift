@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import CoreImage.CIFilterBuiltins
 
 private enum MessageField: Hashable {
@@ -305,21 +306,26 @@ struct MessageStepView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: refusedFont)
         // Hard block — sexual, violence, self-harm, harassment (no override)
-        .alert("Content Not Allowed", isPresented: $showHardBlockAlert) {
-            // OK sends the person to the lowest step holding a flagged field.
-            Button("OK") {
-                if let step = ModerationService.lowestStep(for: flaggedFields) { onGoToStep(step) }
-            }
-        } message: {
-            Text(ModerationService.alertMessage(
+        .appDialog(
+            "Content Not Allowed",
+            isPresented: $showHardBlockAlert,
+            message: ModerationService.alertMessage(
                 categories: flaggedCategories, fields: flaggedFields, warning: flaggedWarning,
-                fallback: "Your photo or text may contain \(ModerationService.joinedCategories(flaggedCategories)). Please review your photo, message, captions, greetings and names, then try again."))
-        }
-        .alert("Can't Check Content", isPresented: $showUnavailableAlert) {
-            Button("OK", role: .cancel) { }
-        } message: {
-            Text("We can't check your content right now. Please try again in a moment.")
-        }
+                fallback: "Your photo or text may contain \(ModerationService.joinedCategories(flaggedCategories)). Please review your photo, message, captions, greetings and names, then try again."),
+            actions: [
+                // OK sends the person to the lowest step holding a flagged field.
+                AppDialogAction("OK") {
+                    if let step = ModerationService.lowestStep(for: flaggedFields) { onGoToStep(step) }
+                }
+            ]
+        )
+        .appDialog(
+            "Can't Check Content",
+            isPresented: $showUnavailableAlert,
+            message: "We can't check your content right now. Please try again in a moment.",
+            dismissOnBackdrop: true,
+            actions: [AppDialogAction("OK")]
+        )
         .ignoresSafeArea(.keyboard, edges: .bottom)
         // Hide-keyboard button whenever the keyboard is up, whichever of the
         // three fields (message, To, From) raised it.

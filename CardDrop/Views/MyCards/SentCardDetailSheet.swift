@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import ImageIO
 import Photos
 import MessageUI
@@ -178,37 +179,29 @@ struct SentCardDetailSheet: View {
         .animation(.easeInOut(duration: 0.2), value: showSendAgainChoice)
         .overlay { reviveDialog }
         .animation(.easeInOut(duration: 0.2), value: showReviveConfirm)
-        .confirmationDialog("Turn off replies for this card?", isPresented: $showRepliesOffChoice, titleVisibility: .visible) {
-            Button("Hide existing replies") { setCardReplies(false, deleteExisting: false) }
-            Button("Delete existing replies", role: .destructive) { setCardReplies(false, deleteExisting: true) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Replies and reactions on this card stop. Hidden ones come back if you turn replies on again; deleted ones are gone for good.")
-        }
-        .confirmationDialog(
-            "Delete this reply?",
-            isPresented: Binding(
-                get: { replyToDelete != nil },
-                set: { if !$0 { replyToDelete = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: replyToDelete
-        ) { reply in
-            Button("Delete", role: .destructive) { deleteReply(reply) }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("The reply is removed for good.")
-        }
-        .alert("Couldn't update replies", isPresented: $repliesErrorShown) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Check your connection and try again.")
-        }
-        .alert("Couldn't update the web page", isPresented: $webPageErrorShown) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Check your connection and try again.")
-        }
+        .appDialog("Turn off replies for this card?", isPresented: $showRepliesOffChoice,
+                   message: "Replies and reactions on this card stop. Hidden ones come back if you turn replies on again; deleted ones are gone for good.",
+                   actions: [
+                    AppDialogAction("Hide existing replies") { setCardReplies(false, deleteExisting: false) },
+                    AppDialogAction("Delete existing replies") { setCardReplies(false, deleteExisting: true) },
+                    AppDialogAction("Cancel", .secondary)
+                   ])
+        .appDialog("Delete this reply?", isPresented: Binding(
+            get: { replyToDelete != nil },
+            set: { _ in }   // actions below clear replyToDelete themselves (Delete reads it first)
+        ), message: "The reply is removed for good.", actions: [
+            AppDialogAction("Delete") {
+                if let reply = replyToDelete { deleteReply(reply) }
+                replyToDelete = nil
+            },
+            AppDialogAction("Cancel", .secondary) { replyToDelete = nil }
+        ])
+        .appDialog("Couldn't update replies", isPresented: $repliesErrorShown,
+                   message: "Check your connection and try again.",
+                   dismissOnBackdrop: true, actions: [AppDialogAction("OK")])
+        .appDialog("Couldn't update the web page", isPresented: $webPageErrorShown,
+                   message: "Check your connection and try again.",
+                   dismissOnBackdrop: true, actions: [AppDialogAction("OK")])
         .task { await loadDetails() }
     }
 
@@ -292,16 +285,16 @@ struct SentCardDetailSheet: View {
                                         }
                                         .buttonStyle(.plain)
                                         .accessibilityLabel("Share cardfront")
-                                        .padding(.trailing, hasWhiteBorder ? 28 : 12)
-                                        .padding(.bottom, hasWhiteBorder ? 24 : 12)
+                                        .padding(.trailing, hasWhiteBorder ? 31 : 12)
+                                        .padding(.bottom, hasWhiteBorder ? 27 : 12)
                                     }
                                 }
                                 // Expand button, lower left, on both faces (only the front has the white border).
                                 .overlay(alignment: .bottomLeading) {
                                     let inset = face == .front && hasWhiteBorder
                                     CardExpandButton { showFullScreen = true }
-                                        .padding(.leading, inset ? 28 : 12)
-                                        .padding(.bottom, inset ? 24 : 12)
+                                        .padding(.leading, inset ? 31 : 12)
+                                        .padding(.bottom, inset ? 27 : 12)
                                 }
                         } else {
                             Rectangle()
@@ -790,7 +783,7 @@ private struct ReplyRow: View {
 // the CardDrop wordmark drawn on it. Presented from UIKit: a SwiftUI .sheet
 // around UIActivityViewController came up blank.
 enum CardImageSharing {
-    /// Normal share of the watermarked front. In a DEBUG build it first asks: the normal
+    /// Normal share of the front (watermarked only if shareWatermark is on). In a DEBUG build it first asks: the normal
     /// app share, or the four full print-scale mailing files (4x6 and 6x9, front and
     /// back), rebuilt from the saved card the same way mailing builds them. No watermark.
     static func share(_ front: UIImage, snapshot: PostcardDraftSnapshot, draftManager: DraftManager) {
@@ -914,12 +907,24 @@ enum CardImageSharing {
     #endif
 
     static func share(_ front: UIImage) {
-        guard let data = watermarked(downscaledForSharing(front)).jpegData(compressionQuality: 0.85) else { return }
+        // No watermark on shared pictures (switched off 24Nov26): the shared picture is the card front
+        // alone. All the watermark styles are kept below (badge, postcard, sticker, ghost) and come
+        // back by setting shareWatermark to true.
+        let shared = downscaledForSharing(front)
+        guard let data = (shareWatermark ? watermarked(shared) : shared).jpegData(compressionQuality: 0.85) else { return }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "ddMMMyy"
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CardDrop-front-\(formatter.string(from: Date())).jpg")
+        // A unique name every time: with a date-only name, every card shared the same
+        // day used the same path, and Messages and others kept sending the first
+        // picture. Earlier share files are removed first.
+        let tmp = FileManager.default.temporaryDirectory
+        if let old = try? FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) {
+            for file in old where file.lastPathComponent.hasPrefix("CardDrop-front-") {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+        let url = tmp.appendingPathComponent("CardDrop-front-\(formatter.string(from: Date()))-\(UUID().uuidString.prefix(8)).jpg")
         guard (try? data.write(to: url, options: .atomic)) != nil else { return }
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
         var top = scene?.keyWindow?.rootViewController
@@ -932,64 +937,303 @@ enum CardImageSharing {
     // fainter copies are stacked above it, overlapping, the highest the faintest,
     // and the bottom ("landed") copy is fully opaque and drawn last so it stays
     // crisp. One more faint copy sits just below it, like a bounce off the floor. The margin from the left and bottom edges is the width of the
-    // "Classic" white border (0.25in of a 6in long side = 4.17% of the long side)
+    // "Classic" white border (5% of the long side since 24Nov26; it was 4.17%)
     // plus padding, so the mark clears that border whether or not the card has
     // one. Only the shared copy is marked; the stored card stays unmarked. The web
     // card page (drawWatermark in CardView.tsx) uses the same proportions.
+    // Switch for the ghost-drop effect (three faint copies above and one bounce copy
+    // below). OFF = the plain wordmark with its white outline. All the ghost numbers
+    // below are kept so it can be turned back on; see carddrop/ghost-wordmark.md. The
+    // web card page has the matching switch USE_GHOST_DROP in CardView.tsx.
+    // Master switch: does the shared picture get a watermark at all? Was OFF; turned back ON 24Nov26 with the ghost/bounce version (useGhostDrop).
+    private static let shareWatermark = true
+    private static let useGhostDrop = true
+    // Look of the plain (non-ghost) watermark: .postcard = the wordmark on a small white
+    // 3:2 postcard with a postmark; .sticker = the wordmark on a white sticker-shaped
+    // backing (WordmarkSticker). Web page: WATERMARK_STYLE in CardView.tsx.
+    // .badge = just the blue wordmark on a small translucent white rectangle fitted to it (the
+    // simple version, chosen 24Nov26); .postcard = the same on a 3:2 postcard with a postmark;
+    // .sticker = on a sticker-shaped backing.
+    private enum WatermarkStyle { case badge, postcard, sticker }
+    private static let watermarkStyle: WatermarkStyle = .badge
+    // Size of the badge style relative to the other styles (0.625 = 0.5 x 1.25; set 24Nov26).
+    private static let badgeScale: CGFloat = 0.625
+    // Thickness of the badge's white halo as a multiple of the caption halo (1 = the same as the
+    // captions' halo; the unit scales with the font size).
+    private static let badgeHaloScale: CGFloat = 1.0
+    // How opaque the white postcard is (1 = solid white, lower lets the photo show through).
+    // The wordmark and postmark stay solid. Web page: POSTCARD_OPACITY in CardView.tsx.
+    private static let postcardOpacity: CGFloat = 0.85
+    // Height of the postcard as a fraction of the picture's long side (0.10 = 120 px on the
+    // 1200 px share picture); the width follows from the 3:2 shape. Everything inside scales with
+    // it. Set 24Nov26 (180 px / 0.15 was tried and was too big; before that it was a scale of
+    // 0.5635, about 97 px tall). Web page: POSTCARD_HEIGHT_FRACTION in CardView.tsx.
+    private static let postcardHeightFraction: CGFloat = 0.10
+    // Distance of the postcard's left and bottom edges from the picture's edges (it sits in the bottom
+    // left corner, the spot least likely to cover the subject; an automatic corner choice was tried and
+    // dropped as too complicated, 24Nov26), as a fraction of the long side. On a picture
+    // with a white "Classic" border (5% = 60 px wide since 24Nov26) it is 10 px inside that border (70 px);
+    // on a borderless picture it is 30 px in. Web page: POSTCARD_EDGE_MARGIN_* in CardView.tsx.
+    private static let postcardEdgeMarginBorderless: CGFloat = 0.025   // 30 px on the 1200 px share picture
+    private static let postcardEdgeMarginClassic: CGFloat = 0.05 + 10.0 / 1200   // 70 px on the 1200 px share picture
+
+    /// True when the picture has the white "Classic" border baked in: samples points along all four
+    /// edges, in the middle of where the border would be, and checks they are almost all white.
+    private static func hasWhiteBorder(_ image: UIImage) -> Bool {
+        let longSide = max(image.size.width, image.size.height)
+        guard longSide > 0 else { return false }
+        let scale = 200 / longSide
+        let size = CGSize(width: max(1, (image.size.width * scale).rounded()), height: max(1, (image.size.height * scale).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let small = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        guard let cg = small.cgImage, let data = cg.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return false }
+        let w = cg.width, h = cg.height
+        let bytesPerPixel = cg.bitsPerPixel / 8
+        guard bytesPerPixel >= 3, w > 40, h > 40 else { return false }
+        let inset = max(2, Int((CGFloat(max(w, h)) * 0.02).rounded()))
+        func isWhite(_ x: Int, _ y: Int) -> Bool {
+            let o = y * cg.bytesPerRow + x * bytesPerPixel
+            return bytes[o] >= 245 && bytes[o + 1] >= 245 && bytes[o + 2] >= 245
+        }
+        var white = 0, total = 0
+        for x in stride(from: inset * 2, to: w - inset * 2, by: 4) {
+            for y in [inset, h - 1 - inset] { total += 1; if isWhite(x, y) { white += 1 } }
+        }
+        for y in stride(from: inset * 2, to: h - inset * 2, by: 4) {
+            for x in [inset, w - 1 - inset] { total += 1; if isWhite(x, y) { white += 1 } }
+        }
+        return total > 0 && Double(white) / Double(total) >= 0.9
+    }
     private static let ghostOpacities: [CGFloat] = [0.28, 0.45, 0.62]  // highest ghost first
     private static let ghostStep: CGFloat = 0.32  // gap between copies, as a fraction of the font size
     // One faint copy just BELOW the landed one, as if it had bounced up off a floor.
     private static let bounceOffset: CGFloat = 0.18  // below the landed copy, as a fraction of the font size
     private static let bounceOpacity: CGFloat = 0.36
-    // White outline around the letters: stroke width as a fraction of the font size (half of
-    // it shows outside the letters, the other half is covered by the blue fill).
-    private static let outlineWidth: CGFloat = 0.16
+    // White halo around the letters: one solid white shape that traces the outside of the
+    // letters (the letter paths filled and stroked white with round corners), with the blue
+    // letters on top. Thickness = how far it extends past the letters, as a fraction of the
+    // font size.
+    private static let haloThickness: CGFloat = 0.05
 
     private static func watermarked(_ image: UIImage) -> UIImage {
         let pixel = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
         let long = max(pixel.width, pixel.height)
-        let fontSize = long * 0.04125
+        // The postcard style is sized by the card's HEIGHT (postcardHeightFraction of the long
+        // side); its width follows from the 3:2 shape and the wordmark. The font size is worked
+        // out from that. The other styles use a fixed font size.
+        let isPostcard = !useGhostDrop && watermarkStyle == .postcard
+        let fontSize: CGFloat
+        if isPostcard {
+            let reference = UIFont(name: "Inter-ExtraBold", size: 1000) ?? UIFont.boldSystemFont(ofSize: 1000)
+            let referenceWord = NSAttributedString(string: "Card", attributes: [.font: reference]).size().width
+                + NSAttributedString(string: "Drop", attributes: [.font: reference]).size().width
+            // Card height in font sizes: (word width + gap past the "p" + side padding) / 1.5
+            let cardHeightInFontSizes = (referenceWord / 1000 + 0.15 + 2 * 0.20) / 1.5
+            fontSize = long * postcardHeightFraction / cardHeightInFontSizes
+        } else {
+            fontSize = long * 0.04125 * (!useGhostDrop && watermarkStyle == .badge ? badgeScale : 1)
+        }
+        let classicBorder = hasWhiteBorder(image)   // read before anything is drawn on the picture
         let font = UIFont(name: "Inter-ExtraBold", size: fontSize) ?? UIFont.boldSystemFont(ofSize: fontSize)
         let blue = UIColor(red: 0, green: 122 / 255, blue: 1, alpha: 1)
         let dropOffset = fontSize * 0.25
         let step = fontSize * ghostStep
-        // 8% of the long side: the Classic border (4.17%, about 50px on the 1200px picture)
-        // plus a gap of about 46px, so the mark clears the border; same spot with or without one.
-        let margin = long * 0.08
+        // 30 px in on a borderless picture; 96 px (8% of the long side) when there is a white Classic
+        // border (5%, 60 px wide on the 1200 px picture), which leaves about 36 px clear of the border.
+        let margin = long * (classicBorder ? 0.08 : 0.025)
         let x = margin
         // The bottom of the "p" in "Drop" sits on the bottom margin line.
         let glyphDescent = abs(font.descender) * 0.85
         let landedBaseline = pixel.height - margin - glyphDescent - dropOffset
         let cardWidth = NSAttributedString(string: "Card", attributes: [.font: font]).size().width
 
-        func drawCopy(baseline: CGFloat, alpha: CGFloat) {
-            // draw(at:) puts the top of the line box at the point: lift by the font ascender.
-            let top = baseline - font.ascender
-            // White outline all the way around the letters (outside them and inside
-            // their holes): a stroke-only pass first (a positive stroke width draws
-            // the outline only), then the blue letters on top of it.
-            let outline: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .strokeColor: UIColor.white.withAlphaComponent(alpha),
-                .strokeWidth: outlineWidth * 100,  // percent of the font size
-            ]
-            let fill: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: blue.withAlphaComponent(alpha)]
-            for attributes in [outline, fill] {
-                NSAttributedString(string: "Card", attributes: attributes).draw(at: CGPoint(x: x, y: top))
-                NSAttributedString(string: "Drop", attributes: attributes).draw(at: CGPoint(x: x + cardWidth, y: top + dropOffset))
+        // The letter outlines of one word as a path in the picture's top-down coordinates.
+        // `origin` is the left end of the word's baseline.
+        func wordPath(_ text: String, origin: CGPoint) -> CGPath {
+            let path = CGMutablePath()
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+            for run in CTLineGetGlyphRuns(line) as? [CTRun] ?? [] {
+                let count = CTRunGetGlyphCount(run)
+                var glyphs = [CGGlyph](repeating: 0, count: count)
+                var positions = [CGPoint](repeating: .zero, count: count)
+                CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &glyphs)
+                CTRunGetPositions(run, CFRange(location: 0, length: 0), &positions)
+                for i in 0..<count {
+                    guard let glyphPath = CTFontCreatePathForGlyph(font, glyphs[i], nil) else { continue }
+                    // Font paths are bottom-up: flip, then move to the baseline.
+                    let t = CGAffineTransform(translationX: origin.x + positions[i].x, y: origin.y).scaledBy(x: 1, y: -1)
+                    path.addPath(glyphPath, transform: t)
+                }
+            }
+            return path
+        }
+
+        func drawCopy(_ cg: CGContext, baseline: CGFloat, alpha: CGFloat) {
+            let letters = CGMutablePath()
+            letters.addPath(wordPath("Card", origin: CGPoint(x: x, y: baseline)))
+            letters.addPath(wordPath("Drop", origin: CGPoint(x: x + cardWidth, y: baseline + dropOffset)))
+            // Drawn as one layer so a copy's opacity applies to the whole shape (white
+            // halo shape + blue letters) and nothing inside it builds up.
+            cg.saveGState()
+            cg.setAlpha(alpha)
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+            // White halo that TRACES the letters: the outside edge, and the inside edge of the little
+            // holes in a, d, o, p (it does not fill them): the letter outlines stroked white with round
+            // corners, half of the stroke showing outside the letters, then the blue letters on top.
+            // (Before 24Nov26 each outline was also filled, which made the holes solid white; see
+            // ghost-wordmark.md.)
+            cg.addPath(letters)
+            cg.setStrokeColor(UIColor.white.cgColor)
+            cg.setLineWidth(fontSize * haloThickness * 2)
+            cg.setLineJoin(.round)
+            cg.setLineCap(.round)
+            cg.strokePath()
+            // The blue letters on top.
+            cg.addPath(letters)
+            cg.setFillColor(blue.cgColor)
+            cg.fillPath()
+            cg.endTransparencyLayer()
+            cg.restoreGState()
+        }
+
+        // Badge style: the blue wordmark with a white halo (no background rectangle since 24Nov26), half size, in the bottom
+        // left corner (inside the white border on Classic cards). The background rectangle was removed;
+        // postcardOpacity now only applies to the postcard style.
+        func drawBadge(_ cg: CGContext) {
+            let edge = long * (classicBorder ? postcardEdgeMarginClassic : postcardEdgeMarginBorderless)
+            // The bottom of the "p" in "Drop" (about 0.47 below the Card baseline) sits on the edge margin.
+            let baseX = edge
+            let baseY = pixel.height - edge - fontSize * 0.47
+            let letters = CGMutablePath()
+            letters.addPath(wordPath("Card", origin: CGPoint(x: baseX, y: baseY)))
+            letters.addPath(wordPath("Drop", origin: CGPoint(x: baseX + cardWidth, y: baseY + dropOffset)))
+            // White halo, made the same way as the caption halos in the app (ArcTextView.swift,
+            // haloRingOffsets): copies of the text in white at a ring of small offsets (16 on the
+            // outer ring for the thickness, 8 on an inner ring to fill the counters), then the blue
+            // letters on top. The offset unit is fontSize / 22 times the caption halo thickness,
+            // times badgeHaloScale.
+            let unit = fontSize / 22 * TextOverlay.haloThickness * badgeHaloScale
+            cg.setFillColor(UIColor.white.cgColor)
+            for offset in haloRingOffsets {
+                cg.saveGState()
+                cg.translateBy(x: offset.0 * unit, y: offset.1 * unit)
+                cg.addPath(letters)
+                cg.fillPath()
+                cg.restoreGState()
+            }
+            cg.addPath(letters)
+            cg.setFillColor(blue.cgColor)
+            cg.fillPath()
+        }
+
+        // Postcard style: a small white 3:2 card holding the blue wordmark, with a thin black
+        // postmark (double ring, date, wavy cancel lines) above the wordmark, right-aligned.
+        // Sizes are in multiples of the font size. The card's left edge and bottom sit on the
+        // same margin as the other styles.
+        func drawPostcard(_ cg: CGContext) {
+            let dropWidth = NSAttributedString(string: "Drop", attributes: [.font: font]).size().width
+            let wordRight = cardWidth + dropWidth
+            let radius = fontSize * 0.72                       // postmark outer ring
+            let padX = fontSize * 0.20
+            let groupW = wordRight + fontSize * 0.15           // postmark's right edge sits just past the "p"
+            let cardW = groupW + 2 * padX
+            let cardH = cardW / 1.5
+            let groupTop = -(fontSize * 0.80 + 2 * radius)     // relative to the "Card" baseline
+            let groupBottom = fontSize * 0.71
+            let groupH = groupBottom - groupTop
+            let edge = long * (classicBorder ? postcardEdgeMarginClassic : postcardEdgeMarginBorderless)
+            let card = CGRect(x: edge, y: pixel.height - edge - cardH, width: cardW, height: cardH)   // bottom left
+            let baseX = card.minX + padX
+            let baseY = card.minY + (cardH - groupH) / 2 - groupTop
+
+            cg.addPath(CGPath(roundedRect: card, cornerWidth: fontSize * 0.1, cornerHeight: fontSize * 0.1, transform: nil))
+            cg.setFillColor(UIColor.white.withAlphaComponent(postcardOpacity).cgColor)
+            cg.fillPath()
+
+            let letters = CGMutablePath()
+            letters.addPath(wordPath("Card", origin: CGPoint(x: baseX, y: baseY)))
+            letters.addPath(wordPath("Drop", origin: CGPoint(x: baseX + cardWidth, y: baseY + dropOffset)))
+            cg.addPath(letters)
+            cg.setFillColor(blue.cgColor)
+            cg.fillPath()
+
+            // Postmark
+            let ink = UIColor.black.withAlphaComponent(0.72)
+            let c = CGPoint(x: baseX + groupW - radius, y: baseY - fontSize * 0.80 - radius)
+            cg.setStrokeColor(ink.cgColor)
+            cg.setLineWidth(fontSize * 0.035)
+            cg.strokeEllipse(in: CGRect(x: c.x - radius, y: c.y - radius, width: 2 * radius, height: 2 * radius))
+            let inner = radius * 0.84
+            cg.setLineWidth(fontSize * 0.02)
+            cg.strokeEllipse(in: CGRect(x: c.x - inner, y: c.y - inner, width: 2 * inner, height: 2 * inner))
+            let dateFormatter = DateFormatter()
+            dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+            dateFormatter.dateFormat = "MMM d"
+            let yearFormatter = DateFormatter()
+            yearFormatter.locale = Locale(identifier: "en_US_POSIX")
+            yearFormatter.dateFormat = "yyyy"
+            let now = Date()
+            let small = UIFont.boldSystemFont(ofSize: fontSize * 0.19)
+            let inkAttributes: [NSAttributedString.Key: Any] = [.font: small, .foregroundColor: ink]
+            for (i, text) in ["CARDDROP", dateFormatter.string(from: now).uppercased(), yearFormatter.string(from: now)].enumerated() {
+                let attributed = NSAttributedString(string: text, attributes: inkAttributes)
+                let baseline = c.y - fontSize * 0.14 + CGFloat(i) * fontSize * 0.27
+                attributed.draw(at: CGPoint(x: c.x - attributed.size().width / 2, y: baseline - small.ascender))
+            }
+            // Wavy cancel lines running left from the ring
+            cg.setLineWidth(fontSize * 0.03)
+            cg.setLineCap(.round)
+            let waveLength = fontSize * 2.0
+            for k in 0..<4 {
+                let y0 = c.y - fontSize * 0.39 + CGFloat(k) * fontSize * 0.26
+                let xEnd = c.x - radius - fontSize * 0.04
+                let xStart = xEnd - waveLength
+                let wave = CGMutablePath()
+                wave.move(to: CGPoint(x: xStart, y: y0))
+                var wx = xStart
+                while wx < xEnd {
+                    wx += 2
+                    wave.addLine(to: CGPoint(x: wx, y: y0 + sin((wx - xStart) / (fontSize * 0.2) * .pi) * fontSize * 0.06))
+                }
+                cg.addPath(wave)
+                cg.strokePath()
             }
         }
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        return UIGraphicsImageRenderer(size: pixel, format: format).image { _ in
+        return UIGraphicsImageRenderer(size: pixel, format: format).image { rendererContext in
+            let cg = rendererContext.cgContext
             image.draw(in: CGRect(origin: .zero, size: pixel))
             // Highest (faintest) ghost first, so each lower copy sits in front of the one above.
-            for (k, alpha) in ghostOpacities.enumerated() {
-                drawCopy(baseline: landedBaseline - CGFloat(ghostOpacities.count - k) * step, alpha: alpha)
+            if useGhostDrop {
+                // Ghost-drop version (kept, switched off): faint copies above and below,
+                // each with the per-letter white halo from drawCopy.
+                for (k, alpha) in ghostOpacities.enumerated() {
+                    drawCopy(cg, baseline: landedBaseline - CGFloat(ghostOpacities.count - k) * step, alpha: alpha)
+                }
+                drawCopy(cg, baseline: landedBaseline + fontSize * bounceOffset, alpha: bounceOpacity)
+                drawCopy(cg, baseline: landedBaseline, alpha: 1)
+            } else if watermarkStyle == .badge {
+                drawBadge(cg)
+            } else if watermarkStyle == .postcard {
+                drawPostcard(cg)
+            } else {
+                // Plain wordmark: one white sticker-shaped backing (WordmarkSticker, made
+                // offline by tools/wordmark_sticker) behind the blue letters.
+                cg.addPath(WordmarkSticker.path(fontSize: fontSize, origin: CGPoint(x: x, y: landedBaseline)))
+                cg.setFillColor(UIColor.white.cgColor)
+                cg.fillPath()
+                let letters = CGMutablePath()
+                letters.addPath(wordPath("Card", origin: CGPoint(x: x, y: landedBaseline)))
+                letters.addPath(wordPath("Drop", origin: CGPoint(x: x + cardWidth, y: landedBaseline + dropOffset)))
+                cg.addPath(letters)
+                cg.setFillColor(blue.cgColor)
+                cg.fillPath()
             }
-            drawCopy(baseline: landedBaseline + fontSize * bounceOffset, alpha: bounceOpacity)
-            drawCopy(baseline: landedBaseline, alpha: 1)
         }
     }
 
@@ -1042,7 +1286,7 @@ private struct DebugShareDialog: View {
                     .foregroundColor(.primary)
                     .multilineTextAlignment(.center)
                 pill("Print files (4x6 + 6x9)", action: onPrint).padding(.top, 4)
-                pill("App share (watermarked front)", action: onApp)
+                pill("App share (front)", action: onApp)
                 Button(action: onCancel) {
                     Text("Cancel")
                         .font(.system(size: 17, weight: .semibold))

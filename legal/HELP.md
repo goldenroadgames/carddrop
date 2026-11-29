@@ -8,6 +8,10 @@ CardDrop lets people make a postcard from their own photos, send it free as a di
 
 Pick a photo, style it, add a message, then preview it and send. You can send it as a digital card through Messages or Mail for free, or order a printed postcard that we mail to the address you give us.
 
+### Can I download my cards?
+
+You can save or share a picture of the front of any card. Tap the share button on the card, on your Sent screen or in Drafts, and choose where the picture goes. This picture has a small CardDrop watermark on it. Cards you send as a digital card or as a printed postcard don't have the watermark. A shared picture is only the front, so it has no web page, replies or QR code, and the back of the card isn't saved as a picture.
+
 ### Why can't I send more cards?
 
 You can send up to {{send_rate_hourly}} cards an hour and {{send_rate_daily}} a day. If you reach a limit, the app tells you to try again later or tomorrow. You also need a verified account to send, so verify your email if the app asks.

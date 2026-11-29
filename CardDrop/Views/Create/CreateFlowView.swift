@@ -169,21 +169,26 @@ struct CreateFlowView: View {
             }
 
             .onReceive(draft.objectWillChange) { _ in isDirty = true }
-            .alert("Content Not Allowed", isPresented: $showHardBlockAlert) {
-                // OK sends the person to the lowest step holding a flagged field.
-                Button("OK") {
-                    if let step = ModerationService.lowestStep(for: flaggedFields) { currentStep = step }
-                }
-            } message: {
-                Text(ModerationService.alertMessage(
+            .appDialog(
+                "Content Not Allowed",
+                isPresented: $showHardBlockAlert,
+                message: ModerationService.alertMessage(
                     categories: moderationFlagged, fields: flaggedFields, warning: flaggedWarning,
-                    fallback: "Your photo or text may contain \(ModerationService.joinedCategories(moderationFlagged)). Please review your photo, message, captions, greetings and names, then try again."))
-            }
-            .alert("Can't Check Content", isPresented: $showUnavailableAlert) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("We can't check your content right now. Please try again in a moment.")
-            }
+                    fallback: "Your photo or text may contain \(ModerationService.joinedCategories(moderationFlagged)). Please review your photo, message, captions, greetings and names, then try again."),
+                actions: [
+                    // OK sends the person to the lowest step holding a flagged field.
+                    AppDialogAction("OK") {
+                        if let step = ModerationService.lowestStep(for: flaggedFields) { currentStep = step }
+                    }
+                ]
+            )
+            .appDialog(
+                "Can't Check Content",
+                isPresented: $showUnavailableAlert,
+                message: "We can't check your content right now. Please try again in a moment.",
+                dismissOnBackdrop: true,
+                actions: [AppDialogAction("OK")]
+            )
             // Brief "Draft saved" banner
             .overlay(alignment: .top) {
                 if showSavedBanner {

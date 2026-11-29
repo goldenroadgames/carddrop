@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UIKit
 import CoreImage.CIFilterBuiltins
 
@@ -239,26 +240,6 @@ struct TextOverlayStepView: View {
                             .cornerRadius(999)
                     }
                     .disabled(isModerating)
-                    .alert("Content Not Allowed", isPresented: $showFlaggedAlert) {
-                        // OK sends the person to the lowest step holding a flagged field.
-                        Button("OK") {
-                            if let step = ModerationService.lowestStep(for: flaggedFields), step != 1 { onGoToStep(step) }
-                        }
-                    } message: {
-                        Text(ModerationService.alertMessage(
-                            categories: flaggedCategories, fields: flaggedFields, warning: flaggedWarning,
-                            fallback: "Your photo or text may contain \(ModerationService.joinedCategories(flaggedCategories)). Please review your photo, captions and greetings, then try again."))
-                    }
-                    .alert("Plain Text Only", isPresented: $showQRTextAlert) {
-                        Button("OK", role: .cancel) { }
-                    } message: {
-                        Text(QRTextRules.message)
-                    }
-                    .alert("Can't Check Content", isPresented: $showUnavailableAlert) {
-                        Button("OK", role: .cancel) { }
-                    } message: {
-                        Text("We can't check your content right now. Please try again in a moment.")
-                    }
                     .allowsHitTesting(!isCoveringControlsOpen)
                     .padding(.horizontal)
                     .padding(.vertical, 12)
@@ -289,6 +270,35 @@ struct TextOverlayStepView: View {
                 Color.clear.preference(key: FloatingPanelHeightKey.self, value: proxy.size.height)
             })
         }
+        // Custom dialogs (moved here from the Next button: a dialog is an
+        // overlay, so it must hang off a screen-sized view).
+        .appDialog(
+            "Content Not Allowed",
+            isPresented: $showFlaggedAlert,
+            message: ModerationService.alertMessage(
+                categories: flaggedCategories, fields: flaggedFields, warning: flaggedWarning,
+                fallback: "Your photo or text may contain \(ModerationService.joinedCategories(flaggedCategories)). Please review your photo, captions and greetings, then try again."),
+            actions: [
+                // OK sends the person to the lowest step holding a flagged field.
+                AppDialogAction("OK") {
+                    if let step = ModerationService.lowestStep(for: flaggedFields), step != 1 { onGoToStep(step) }
+                }
+            ]
+        )
+        .appDialog(
+            "Plain Text Only",
+            isPresented: $showQRTextAlert,
+            message: QRTextRules.message,
+            dismissOnBackdrop: true,
+            actions: [AppDialogAction("OK")]
+        )
+        .appDialog(
+            "Can't Check Content",
+            isPresented: $showUnavailableAlert,
+            message: "We can't check your content right now. Please try again in a moment.",
+            dismissOnBackdrop: true,
+            actions: [AppDialogAction("OK")]
+        )
         // These two sit OUTSIDE the inset and overlay above, so their heights
         // (set inside those) reach them.
         .onPreferenceChange(FloatingPanelHeightKey.self) { floatingPanelHeight = $0 }
@@ -1302,7 +1312,7 @@ struct TextOverlayEditPanel: View {
     var onDone: () -> Void
 
     @FocusState private var textFocused: Bool
-    private let charLimit = 40
+    private let charLimit = 60   // was 40 until 24Nov26
 
     // Same bounds the old on-canvas resize handle enforced (min ~80pt wide,
     // max 92% of the canvas).
@@ -1326,6 +1336,35 @@ struct TextOverlayEditPanel: View {
                     .cornerRadius(999)
             }
         }
+    }
+
+    // Left / center / right icons for a containerless straight caption (drawn like the B and I
+    // buttons). Self-explanatory, so no label. Shown on the container-icons row, at its right.
+    @ViewBuilder
+    private var alignButtons: some View {
+        ForEach(CaptionAlignment.allCases, id: \.self) { choice in
+            Button(action: { overlay.alignment = choice }) {
+                Image(systemName: choice.symbol)
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 34, height: 30)
+                    .background(overlay.alignment == choice ? Color.accentColor : Color(.secondarySystemBackground))
+                    .foregroundColor(overlay.alignment == choice ? .white : .primary)
+                    .cornerRadius(999)
+            }
+        }
+    }
+
+    // Small round button at the end of a slider that snaps it back (Rotate to level, Arc to flat).
+    private func resetButton(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "arrow.counterclockwise")
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 30, height: 28)
+                .background(Color(.secondarySystemBackground))
+                .foregroundColor(.primary)
+                .cornerRadius(999)
+        }
+        .accessibilityLabel(label)
     }
 
     var body: some View {
@@ -1470,21 +1509,11 @@ struct TextOverlayEditPanel: View {
             // row — the icons plus the Rotate slider. With a container: one
             // scrollable strip (tail buttons make it too wide for a slider).
             if overlay.bgStyle == .none {
+                // Containers left-justified; the align controls (straight captions only) at the right.
                 HStack(spacing: 8) {
-                    // Invisible placeholder keeps the icons from shifting
-                    // sideways when switching to/from a container.
-                    SwatchColorPicker(selection: $overlay.bgColor)
-                        .opacity(0)
-                        .allowsHitTesting(false)
                     containerStyleButtons
-                    Text("Rotate").font(.caption).foregroundColor(.secondary)
-                    Slider(
-                        value: Binding(
-                            get: { overlay.rotation },
-                            set: { overlay.rotation = $0 }
-                        ),
-                        in: -180...180
-                    )
+                    Spacer(minLength: 8)
+                    if overlay.arc == 0 { alignButtons }
                 }
                 .padding(.horizontal, 2)
             } else {
@@ -1532,34 +1561,36 @@ struct TextOverlayEditPanel: View {
             }
             }
 
-            // Row: Width + Rotation sliders, one row — replaces the old
-            // on-canvas resize/rotate drag handles.
-            HStack(spacing: 8) {
-                Text("Width").font(.caption).foregroundColor(.secondary)
-                Slider(
-                    value: Binding(
-                        get: { Double(overlay.normalizedWidth) },
-                        set: {
-                            // Never wider than the longest line needs (snaps back).
-                            var w = CGFloat($0)
-                            if overlay.bgStyle == .none, let fit = overlay.fittedWidthFraction() { w = min(w, max(fit, CGFloat(widthRange.lowerBound))) }
-                            overlay.normalizedWidth = w
-                            overlay.widthAutoFit = false   // user chose a width — stop auto-fitting
-                        }
-                    ),
-                    in: widthRange
-                )
-                if overlay.bgStyle == .none {
-                    Text("Arc").font(.caption).foregroundColor(.secondary)
+            // Rows: Width | Rotate, then Save + trash | Arc. Each row is two equal halves, and the labels
+            // start at the same left edge, so the Arc control sits under the Rotate control (each slider begins right after its own label, with no gap). Rotate
+            // and Arc each end in a reset button (snaps back to level / flat). Captions with a
+            // container have no Arc, so the right half of the last row is empty there.
+            // (Replaces the old on-canvas resize/rotate drag handles.)
+            HStack(spacing: 14) {
+                HStack(spacing: 8) {
+                    Text("Width").font(.caption).foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Slider(
                         value: Binding(
-                            get: { overlay.arc },
-                            set: { overlay.arc = $0 }
+                            get: { Double(overlay.normalizedWidth) },
+                            set: {
+                                // Never wider than the longest line needs (snaps back).
+                                var w = CGFloat($0)
+                                if overlay.bgStyle == .none, let fit = overlay.fittedWidthFraction() { w = min(w, max(fit, CGFloat(widthRange.lowerBound))) }
+                                overlay.normalizedWidth = w
+                                overlay.widthAutoFit = false   // user chose a width — stop auto-fitting
+                            }
                         ),
-                        in: -100...100
+                        in: widthRange
                     )
-                } else {
+                }
+                .frame(maxWidth: .infinity)
+
+                HStack(spacing: 8) {
                     Text("Rotate").font(.caption).foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Slider(
                         value: Binding(
                             get: { overlay.rotation },
@@ -1567,19 +1598,43 @@ struct TextOverlayEditPanel: View {
                         ),
                         in: -180...180
                     )
+                    resetButton("Level") { overlay.rotation = 0 }
                 }
+                .frame(maxWidth: .infinity)
             }
 
-            // Row 5: Done, Delete — last.
-            HStack(spacing: 8) {
-                Button("Save", action: onDone)
-                    .savePill()
+            // Save and trash on the left; Arc (containerless captions only) under Rotate on the right.
+            HStack(spacing: 14) {
+                HStack(spacing: 8) {
+                    Button("Save", action: onDone)
+                        .savePill()
 
-                Button(action: onDelete) {
-                    Image(systemName: "trash").foregroundColor(.red)
+                    Button(action: onDelete) {
+                        Image(systemName: "trash").foregroundColor(.red)
+                    }
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+
+                    Spacer(minLength: 0)
                 }
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
+                .frame(maxWidth: .infinity)
+
+                HStack(spacing: 8) {
+                    if overlay.bgStyle == .none {
+                        Text("Arc").font(.caption).foregroundColor(.secondary)
+                            .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        Slider(
+                            value: Binding(
+                                get: { overlay.arc },
+                                set: { overlay.arc = $0 }
+                            ),
+                            in: -100...100
+                        )
+                        resetButton("Flat") { overlay.arc = 0 }
+                    }
+                }
+                .frame(maxWidth: .infinity)
             }
         }
         .padding(.horizontal)

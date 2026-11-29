@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 /// The "Get Inspired" gallery — a masonry grid of curated real CardDrop
 /// postcards (`marketing_cards.in_inspire = true`), same layout technique as

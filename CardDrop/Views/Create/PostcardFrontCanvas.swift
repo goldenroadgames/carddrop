@@ -56,8 +56,8 @@ struct PostcardFrontCanvas: View {
             return size
         case .whiteBorder:
             switch orientation {
-            case .landscape: insetFractions = (0.25/6.0, 0.25/4.0)
-            case .portrait:  insetFractions = (0.25/4.0, 0.25/6.0)
+            case .landscape: insetFractions = (0.30/6.0, 0.30/4.0)   // Classic: 5% of the width (was 0.25, 4.17%, 24Nov26)
+            case .portrait:  insetFractions = (0.30/4.0, 0.30/6.0)
             }
         case .customText, .decorative:
             switch orientation {

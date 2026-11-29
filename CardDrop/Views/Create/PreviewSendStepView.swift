@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import CoreImage.CIFilterBuiltins
 import MessageUI
 import Supabase
@@ -122,6 +123,25 @@ struct SendOptionsView: View {
         let message: String
         let isAnonymous: Bool
     }
+
+    /// Buttons for the send-limit dialog. `isAnonymous` is copied out now, because
+    /// the dialog clears `limitPrompt` as soon as a button is tapped.
+    private var limitPromptActions: [AppDialogAction] {
+        let isAnonymous = limitPrompt?.isAnonymous ?? false
+        return [
+            AppDialogAction("Yes") {
+                pendingDigitalSend = nil
+                if isAnonymous {
+                    pendingMailAfterAccountCreation = false
+                    showCreateAccount = true
+                }
+                else { showVerifyEmail = true }
+            },
+            AppDialogAction("No", .secondary) {
+                if quickMode { quickAbort() } else { handleFinish() }
+            }
+        ]
+    }
     @EnvironmentObject private var draftManager: DraftManager
     @EnvironmentObject private var addressBook: AddressBookManager
 
@@ -244,8 +264,8 @@ struct SendOptionsView: View {
                     .overlay(alignment: .bottomLeading) {
                         let inset = face == .front && draft.border == .whiteBorder
                         CardExpandButton { showFullScreen = true }
-                            .padding(.leading, inset ? 28 : 12)
-                            .padding(.bottom, inset ? 24 : 12)
+                            .padding(.leading, inset ? 31 : 12)
+                            .padding(.bottom, inset ? 27 : 12)
                     }
                     .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 4)
                     .scaleEffect(x: previewScaleX, y: 1)
@@ -296,18 +316,6 @@ struct SendOptionsView: View {
                     }
                 }
             }
-            .alert("Send Failed", isPresented: $showSendErrorAlert) {
-                Button("OK", role: .cancel) { quickAbort() }
-            } message: {
-                Text(sendError ?? "Something went wrong. Please try again.")
-            }
-            #if DEBUG
-            .alert("LOB Test Export", isPresented: $showLOBTestAlert) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(lobTestMessage ?? "")
-            }
-            #endif
         .onAppear {
             SuspensionMonitor.trigger()
             mailAvailable = MFMailComposeViewController.canSendMail()
@@ -462,12 +470,6 @@ struct SendOptionsView: View {
             .environmentObject(draftManager)
             .environmentObject(addressBook)
         }
-        .alert("Photo May Print Blurry", isPresented: $showLowResMailAlert) {
-            Button("Continue") { showMailPostcardFlow = true }
-            Button("Cancel", role: .cancel) { quickAbort() }
-        } message: {
-            Text("This photo is lower resolution than recommended for a postcard and may print soft. It should still look fine as a digital card, which you can send instead.")
-        }
         .task(id: showMailPostcardFlow) { postcardAllowance = await PostcardOrderService.fetchAllowance() }
         .task(id: postcardOrderConfirmed) { postcardAllowance = await PostcardOrderService.fetchAllowance() }
         .sheet(isPresented: $showMailPostcardFlow, onDismiss: {
@@ -514,11 +516,6 @@ struct SendOptionsView: View {
                     }
                 }
             }
-        }
-        .alert("Postcard Not Sent", isPresented: $showLOBSubmissionError, presenting: lobSubmissionErrorMessage) { _ in
-            Button("OK") { quickAbort() }
-        } message: { message in
-            Text(message)
         }
         } // end GeometryReader
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -656,28 +653,53 @@ struct SendOptionsView: View {
         }
 
         } // VStack
-        .alert("No Photo", isPresented: $showMissingPhotoAlert) {
-            Button("OK", role: .cancel) { quickAbort() }
-        } message: {
-            Text("Add a photo before sending.")
-        }
-        .alert(item: $limitPrompt) { prompt in
-            Alert(
-                title: Text(""),
-                message: Text(prompt.title + "\n" + prompt.message),
-                primaryButton: .default(Text("Yes")) {
-                    pendingDigitalSend = nil
-                    if prompt.isAnonymous {
-                        pendingMailAfterAccountCreation = false
-                        showCreateAccount = true
-                    }
-                    else { showVerifyEmail = true }
-                },
-                secondaryButton: .cancel(Text("No")) {
-                    if quickMode { quickAbort() } else { handleFinish() }
-                }
-            )
-        }
+        // Custom dialogs (app standard). They sit on this outer view, not on the
+        // inner preview VStack, because that one is faded to opacity 0 in quick mode.
+        .appDialog(
+            "Send Failed",
+            isPresented: $showSendErrorAlert,
+            message: sendError ?? "Something went wrong. Please try again.",
+            actions: [AppDialogAction("OK") { quickAbort() }]
+        )
+        #if DEBUG
+        .appDialog(
+            "LOB Test Export",
+            isPresented: $showLOBTestAlert,
+            message: lobTestMessage ?? "",
+            dismissOnBackdrop: true,
+            actions: [AppDialogAction("OK")]
+        )
+        #endif
+        .appDialog(
+            "Photo May Print Blurry",
+            isPresented: $showLowResMailAlert,
+            message: "This photo is lower resolution than recommended for a postcard and may print blurry. It should still look fine as a digital card, which you can send instead.",
+            actions: [
+                AppDialogAction("Continue") { showMailPostcardFlow = true },
+                AppDialogAction("Cancel", .secondary) { quickAbort() }
+            ]
+        )
+        .appDialog(
+            "Postcard Not Sent",
+            isPresented: $showLOBSubmissionError,
+            message: lobSubmissionErrorMessage ?? "",
+            actions: [AppDialogAction("OK") { quickAbort() }]
+        )
+        .appDialog(
+            "No Photo",
+            isPresented: $showMissingPhotoAlert,
+            message: "Add a photo before sending.",
+            actions: [AppDialogAction("OK") { quickAbort() }]
+        )
+        .appDialog(
+            "",
+            isPresented: Binding(
+                get: { limitPrompt != nil },
+                set: { if !$0 { limitPrompt = nil } }
+            ),
+            message: limitPrompt.map { $0.title + "\n" + $0.message } ?? "",
+            actions: limitPromptActions
+        )
         .sheet(isPresented: $showCreateAccount, onDismiss: {
             if quickMode && !accountHandled { quickAbort() }
             accountHandled = false

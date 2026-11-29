@@ -88,6 +88,7 @@ struct TextOverlaySnapshot: Codable {
     var borderUsesFontColor: Bool? // Optional for backward-compatible decode
     var widthAutoFit: Bool?        // Optional for backward-compatible decode
     var arc: Double?               // Optional for backward-compatible decode
+    var alignmentRaw: String?      // Optional for backward-compatible decode (nil = center)
 
     init(_ overlay: TextOverlay) {
         id            = overlay.id
@@ -110,6 +111,7 @@ struct TextOverlaySnapshot: Codable {
         borderUsesFontColor = overlay.borderUsesFontColor
         widthAutoFit  = overlay.widthAutoFit
         arc           = overlay.arc
+        alignmentRaw  = overlay.alignment.rawValue
 
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         UIColor(overlay.textColor).getRed(&r, green: &g, blue: &b, alpha: &a)
@@ -142,6 +144,7 @@ struct TextOverlaySnapshot: Codable {
         o.haloChoice       = haloChoiceRaw.flatMap { TextOverlay.HaloChoice(rawValue: $0) } ?? .auto
         o.widthAutoFit     = widthAutoFit ?? false
         o.arc              = arc ?? 0
+        o.alignment        = CaptionAlignment(rawValue: alignmentRaw ?? "") ?? .center
         return o
     }
 }

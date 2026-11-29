@@ -213,6 +213,9 @@ struct TextOverlay: Identifiable {
     var arc: Double = 0
     var isBold:   Bool   = false
     var isItalic: Bool   = false
+    /// Justification of a containerless straight caption (left / center / right). Captions with a
+    /// container, and arced captions, stay centered.
+    var alignment: CaptionAlignment = .center
 
     /// Returns the PostScript font name that matches the requested bold/italic traits.
     static func resolvedFontName(base: String, bold: Bool, italic: Bool) -> String {
@@ -556,11 +559,16 @@ struct TextOverlayBubbleView: View {
     // outer .frame wrapping padding+background proposes a narrower width
     // down to Text than this does for the mathematically "same"
     // normalizedWidth, causing an earlier/different wrap point.
+    // Only containerless captions can be justified; with a container the text stays centered.
+    private var effectiveAlignment: CaptionAlignment {
+        overlay.bgStyle == .none ? overlay.alignment : .center
+    }
+
     private var textView: some View {
         Text(overlay.text.isEmpty ? " " : overlay.text)
             .font(textFont)
-            .multilineTextAlignment(.center)
-            .frame(width: boxWidth, alignment: .center)
+            .multilineTextAlignment(effectiveAlignment.textAlignment)
+            .frame(width: boxWidth, alignment: effectiveAlignment.frameAlignment)
             // Keeps width authoritative (wrapping still happens at
             // boxWidth) but forces height to Text's true intrinsic
             // (multi-line) height regardless of what an ambient ancestor
@@ -874,5 +882,34 @@ struct ThoughtBubbleShape: Shape {
         path = path.applying(transform)
 
         return path
+    }
+}
+
+
+/// Justification choices for a containerless caption.
+enum CaptionAlignment: String, CaseIterable {
+    case left, center, right
+
+    var textAlignment: TextAlignment {
+        switch self {
+        case .left:   return .leading
+        case .center: return .center
+        case .right:  return .trailing
+        }
+    }
+    var frameAlignment: Alignment {
+        switch self {
+        case .left:   return .leading
+        case .center: return .center
+        case .right:  return .trailing
+        }
+    }
+    /// SF Symbol for the editor's icon buttons.
+    var symbol: String {
+        switch self {
+        case .left:   return "text.alignleft"
+        case .center: return "text.aligncenter"
+        case .right:  return "text.alignright"
+        }
     }
 }

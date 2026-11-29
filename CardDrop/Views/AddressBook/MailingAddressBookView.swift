@@ -64,20 +64,25 @@ struct MailingAddressBookView: View {
         .sheet(item: $editingAddress) { address in
             MailingAddressFormView(existing: address) { _ in await load() }
         }
-        .alert("Delete this address?", isPresented: Binding(
-            get: { addressToDelete != nil },
-            set: { if !$0 { addressToDelete = nil } }
-        ), presenting: addressToDelete) { address in
-            Button("Delete", role: .destructive) { deleteAddress(address) }
-            Button("Cancel", role: .cancel) {}
-        } message: { address in
-            Text(address.nickname?.isEmpty == false ? address.nickname! : address.displayName)
-        }
-        .alert("Couldn't Verify Address", isPresented: $showVerifyError, presenting: verifyError) { _ in
-            Button("OK") {}
-        } message: { message in
-            Text(message)
-        }
+        .appDialog(
+            "Delete this address?",
+            isPresented: Binding(
+                get: { addressToDelete != nil },
+                set: { if !$0 { addressToDelete = nil } }
+            ),
+            message: addressToDelete.map { $0.nickname?.isEmpty == false ? $0.nickname! : $0.displayName } ?? "",
+            actions: [
+                AppDialogAction("Delete") { [address = addressToDelete] in if let address { deleteAddress(address) } },
+                AppDialogAction("Cancel", .secondary)
+            ]
+        )
+        .appDialog(
+            "Couldn't Verify Address",
+            isPresented: $showVerifyError,
+            message: verifyError ?? "",
+            dismissOnBackdrop: true,
+            actions: [AppDialogAction("OK")]
+        )
     }
 
     @ViewBuilder

@@ -124,11 +124,13 @@ struct MailingAddressPickerSheet: View {
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                 }
             }
-            .alert("Couldn't Save Contact", isPresented: $showContactSaveError, presenting: contactSaveError) { _ in
-                Button("OK") {}
-            } message: { message in
-                Text(message)
-            }
+            .appDialog(
+                "Couldn't Save Contact",
+                isPresented: $showContactSaveError,
+                message: contactSaveError ?? "",
+                dismissOnBackdrop: true,
+                actions: [AppDialogAction("OK")]
+            )
         }
         .dynamicTypeSize(.medium ... .xxxLarge)
     }

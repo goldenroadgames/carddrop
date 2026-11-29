@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct ProfileSectionView: View {
     @EnvironmentObject private var authManager: AuthManager

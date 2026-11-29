@@ -384,8 +384,8 @@ class PostcardDraft: ObservableObject {
         case .fullBleed:   return frameSize
         case .whiteBorder:
             switch orientation {
-            case .landscape: fractions = (0.25/6.0, 0.25/4.0)
-            case .portrait:  fractions = (0.25/4.0, 0.25/6.0)
+            case .landscape: fractions = (0.30/6.0, 0.30/4.0)   // Classic: 5% of the width (was 0.25, 4.17%, 24Nov26); keep in step with PostcardFrontCanvas
+            case .portrait:  fractions = (0.30/4.0, 0.30/6.0)
             }
         case .customText, .decorative:
             switch orientation {

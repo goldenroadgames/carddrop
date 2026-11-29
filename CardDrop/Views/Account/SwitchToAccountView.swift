@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import Supabase
 
 /// Signs in to any existing account (on-device or from another device) and merges

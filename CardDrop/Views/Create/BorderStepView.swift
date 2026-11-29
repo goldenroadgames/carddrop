@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct BorderStepView: View {
     @ObservedObject var draft: PostcardDraft
@@ -157,21 +158,24 @@ struct BorderStepView: View {
             .padding(.vertical, 12)
             .background(Color(uiColor: .systemBackground))
         }
-        .alert("Use Decorative as Starting Point?", isPresented: $showTransferAlert) {
-            Button("Transfer") {
-                // Keep the decorative text/font/color — already in draft
-                draft.border = .customText
-            }
-            Button("Start Fresh") {
-                draft.border          = .customText
-                draft.borderText      = savedCustomText
-                draft.borderFontName  = savedCustomFont
-                draft.borderTextColor = savedCustomColor
-            }
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text("Would you like to start with the decorative border text, or go back to your previous custom text?")
-        }
+        .appDialog(
+            "Use Decorative as Starting Point?",
+            isPresented: $showTransferAlert,
+            message: "Would you like to start with the decorative border text, or go back to your previous custom text?",
+            actions: [
+                AppDialogAction("Transfer") {
+                    // Keep the decorative text/font/color — already in draft
+                    draft.border = .customText
+                },
+                AppDialogAction("Start Fresh") {
+                    draft.border          = .customText
+                    draft.borderText      = savedCustomText
+                    draft.borderFontName  = savedCustomFont
+                    draft.borderTextColor = savedCustomColor
+                },
+                AppDialogAction("Cancel", .secondary)
+            ]
+        )
     }
 
     // MARK: - Border switching

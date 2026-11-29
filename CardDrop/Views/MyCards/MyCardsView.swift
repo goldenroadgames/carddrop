@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct PostcardsView: View {
     @EnvironmentObject private var authManager: AuthManager
@@ -14,6 +15,7 @@ struct PostcardsView: View {
     @State private var showSignInGate = false
     @State private var deleteTargetID: UUID? = nil
     @State private var showDeleteFailed = false
+    @State private var showDeleteSure = false
     @State private var noticeTitle = ""
     @State private var noticeMessage = ""
     @State private var showNotice = false
@@ -170,11 +172,20 @@ struct PostcardsView: View {
                     }
                 }
         }
-        .alert("Delete Card?", isPresented: Binding(
-            get: { deleteTargetID != nil },
-            set: { if !$0 { deleteTargetID = nil } }
-        )) {
-            Button("Delete", role: .destructive) {
+        .appDialog("Delete Card?", isPresented: Binding(
+            get: { deleteTargetID != nil && !showDeleteSure },
+            set: { _ in }   // actions below manage deleteTargetID / showDeleteSure themselves
+        ), message: "This permanently deletes the card, all replies, and the shared link. Cannot be undone.", actions: [
+            AppDialogAction("Delete") { showDeleteSure = true },
+            AppDialogAction("Cancel", .secondary) { deleteTargetID = nil }
+        ])
+        // Second confirmation: nothing is deleted until this one's Delete.
+        .appDialog("Are you sure?", isPresented: Binding(
+            get: { deleteTargetID != nil && showDeleteSure },
+            set: { _ in }
+        ), message: "This card will be permanently deleted.", actions: [
+            AppDialogAction("Delete") {
+                showDeleteSure = false
                 if let id = deleteTargetID,
                    let snapshot = draftManager.drafts.first(where: { $0.id == id }) {
                     if snapshot.status == .sent, let cardID = snapshot.cardID {
@@ -198,21 +209,17 @@ struct PostcardsView: View {
                     }
                 }
                 deleteTargetID = nil
+            },
+            AppDialogAction("Cancel", .secondary) {
+                showDeleteSure = false
+                deleteTargetID = nil
             }
-            Button("Cancel", role: .cancel) { deleteTargetID = nil }
-        } message: {
-            Text("This permanently deletes the card, all replies, and the shared link. Cannot be undone.")
-        }
-        .alert("Couldn't Delete Card", isPresented: $showDeleteFailed) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Check your connection and try again. The card and its shared link are still active.")
-        }
-        .alert(noticeTitle, isPresented: $showNotice) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(noticeMessage)
-        }
+        ])
+        .appDialog("Couldn't Delete Card", isPresented: $showDeleteFailed,
+                   message: "Check your connection and try again. The card and its shared link are still active.",
+                   dismissOnBackdrop: true, actions: [AppDialogAction("OK")])
+        .appDialog(noticeTitle, isPresented: $showNotice, message: noticeMessage,
+                   dismissOnBackdrop: true, actions: [AppDialogAction("OK")])
         .task { await refreshReportedAndNotice() }
         .task {
             openPushedCard()
@@ -222,12 +229,12 @@ struct PostcardsView: View {
         .onChange(of: showCreateFlow) {
             if !showCreateFlow && !sentCards.isEmpty { push.offerPermissionIfNeeded() }
         }
-        .alert("Get notified about your cards?", isPresented: $push.showPrePrompt) {
-            Button("Turn On") { Task { await push.requestPermission() } }
-            Button("Not Now", role: .cancel) { push.declinePrePrompt() }
-        } message: {
-            Text("We can let you know when a card you sent is opened, or when someone replies to it or reacts to it. You can change this any time in Profile.")
-        }
+        .appDialog("Get notified about your cards?", isPresented: $push.showPrePrompt,
+                   message: "We can let you know when a card you sent is opened, or when someone replies to it or reacts to it. You can change this any time in Profile.",
+                   actions: [
+                    AppDialogAction("Turn On") { Task { await push.requestPermission() } },
+                    AppDialogAction("Not Now", .secondary) { push.declinePrePrompt() }
+                   ])
         .onChange(of: selectedTab) {
             if selectedTab == .sent { Task { await refreshReportedAndNotice() } }
         }
@@ -529,8 +536,8 @@ struct CardTileView: View {
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
-            .padding(.leading, hasWhiteBorder ? 12 : 8)
-            .padding(.bottom, hasWhiteBorder ? 16 : 8)
+            .padding(.leading, hasWhiteBorder ? 13 : 8)
+            .padding(.bottom, hasWhiteBorder ? 17 : 8)
         }
         // Reaction/opened and reply summary — same corner-inset logic
         // as the trash button (mirrored to the opposite corner) so both clear
@@ -587,8 +594,8 @@ struct CardTileView: View {
                     }
                 }
             }
-            .padding(.trailing, hasWhiteBorder ? 12 : 8)
-            .padding(.bottom, hasWhiteBorder ? 16 : 8)
+            .padding(.trailing, hasWhiteBorder ? 13 : 8)
+            .padding(.bottom, hasWhiteBorder ? 17 : 8)
         }
         .task(id: snapshot.lastModified) {
             image = loadImage()

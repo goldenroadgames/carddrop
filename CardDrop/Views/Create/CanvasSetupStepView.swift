@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 // Publishes the canvas's current frameSize up to the top-level body, which
 // needs it in the .safeAreaInset closure (outside the GeometryReader that

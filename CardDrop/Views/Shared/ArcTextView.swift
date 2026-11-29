@@ -74,7 +74,7 @@ extension TextOverlay {
         guard let widest = lines.map(\.width).max(), widest > 0 else { return nil }
 
         // Straight (arc == 0): lines stacked one line height apart, each
-        // centered on x = 0; no circle geometry.
+        // centered on x = 0 (or justified left / right by `alignment`); no circle geometry.
         if arc == 0 {
             var glyphs: [ArcGlyph] = []
             var minX = CGFloat.greatestFiniteMagnitude, minY = CGFloat.greatestFiniteMagnitude
@@ -82,6 +82,10 @@ extension TextOverlay {
             for (i, line) in lines.enumerated() {
                 guard line.width > 0 else { continue }
                 let baseY = CGFloat(i + 1) * lineHeight          // line box bottom
+                // Justification: shorter lines sit against the left or right edge of the widest
+                // line (center = no shift). Only visible when the caption has more than one line.
+                let spare = widest - line.width
+                let shift: CGFloat = alignment == .left ? -spare / 2 : (alignment == .right ? spare / 2 : 0)
                 var utf16Index = line.start
                 let chars = Array(line.string)
                 for (k, ch) in chars.enumerated() {
@@ -93,7 +97,7 @@ extension TextOverlay {
                     utf16Index = nextIndex
                     if String(ch).trimmingCharacters(in: .whitespaces).isEmpty { continue }
                     let width = max(endOff - startOff, 0)
-                    let x = startOff + width / 2 - line.width / 2
+                    let x = startOff + width / 2 - line.width / 2 + shift
                     glyphs.append(ArcGlyph(character: String(ch), point: CGPoint(x: x, y: baseY), angle: 0))
                     minX = min(minX, x - width / 2); maxX = max(maxX, x + width / 2)
                     minY = min(minY, baseY - lineHeight); maxY = max(maxY, baseY)

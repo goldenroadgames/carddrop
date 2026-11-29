@@ -202,22 +202,29 @@ struct PostcardAddressStepView: View {
                     select(address, role: .recipient)
                 }
             }
-            .alert("Couldn't Verify Address", isPresented: $showVerifyError, presenting: verifyError) { _ in
-                Button("OK") {}
-            } message: { message in
-                Text(message)
-            }
-            .alert("Content Not Allowed", isPresented: $showFlaggedAlert) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("A name or address may contain \(ModerationService.joinedCategories(flaggedCategories)). Please edit the address and try again." + (flaggedWarning.map { "\n\n" + $0 } ?? ""))
-            }
-            .alert("Can't Check Addresses", isPresented: $showUnavailableAlert) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("We can't check your addresses right now. Please try again in a moment.")
-            }
         }
+        // Custom dialogs (app standard), on the NavigationStack so they cover the nav bar too.
+        .appDialog(
+            "Couldn't Verify Address",
+            isPresented: $showVerifyError,
+            message: verifyError ?? "",
+            dismissOnBackdrop: true,
+            actions: [AppDialogAction("OK")]
+        )
+        .appDialog(
+            "Content Not Allowed",
+            isPresented: $showFlaggedAlert,
+            message: "A name or address may contain \(ModerationService.joinedCategories(flaggedCategories)). Please edit the address and try again." + (flaggedWarning.map { "\n\n" + $0 } ?? ""),
+            dismissOnBackdrop: true,
+            actions: [AppDialogAction("OK")]
+        )
+        .appDialog(
+            "Can't Check Addresses",
+            isPresented: $showUnavailableAlert,
+            message: "We can't check your addresses right now. Please try again in a moment.",
+            dismissOnBackdrop: true,
+            actions: [AppDialogAction("OK")]
+        )
         .dynamicTypeSize(.medium ... .xxxLarge)
     }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 /// Single canonical overlay for email OTP verification.
 /// Auto-sends a code on first appearance. Dismissing without verifying is always safe —

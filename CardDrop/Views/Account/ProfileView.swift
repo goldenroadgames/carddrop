@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct ProfileView: View {
     @EnvironmentObject var authManager: AuthManager
@@ -9,6 +10,7 @@ struct ProfileView: View {
     @Binding var isDirty: Bool
 
     @State private var showSignOutConfirmation = false
+    @StateObject private var deleteFlow = DeleteAccountFlow()
     @State private var showOTPVerification = false
     #if DEBUG
     @State private var showTypeSizes = false
@@ -171,7 +173,7 @@ struct ProfileView: View {
                 #endif
 
                 Section {
-                    DeleteAccountButton()
+                    DeleteAccountButton(flow: deleteFlow)
                 }
 
                 // Clears the bottom Postcards/Profile bar (an inset on an
@@ -213,37 +215,51 @@ struct ProfileView: View {
                 }
             }
             .onChange(of: profileIsDirty) { isDirty = profileIsDirty }
-            .confirmationDialog("Sign Out", isPresented: $showSignOutConfirmation, titleVisibility: .visible) {
-                Button("Sign Out", role: .destructive) { authManager.signOut() }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("You'll be signed out. Your drafts and addresses will be here when you sign back in.")
-            }
-            .confirmationDialog("Turn off replies?", isPresented: $showRepliesOffChoice, titleVisibility: .visible) {
-                Button("Hide existing replies") { turnRepliesOff(deleteExisting: false) }
-                Button("Delete existing replies", role: .destructive) { turnRepliesOff(deleteExisting: true) }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Replies and reactions stop on all your cards. Hidden ones come back if you turn replies on again; deleted ones are gone for good.")
-            }
-            .alert("Couldn't update notifications", isPresented: $notifyErrorShown) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("Check your connection and try again.")
-            }
-            .alert("Notifications are off", isPresented: $notifySettingsShown) {
-                Button("Open Settings") {
-                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Notifications for CardDrop are turned off in your device's Settings. Turn them on there to get notified.")
-            }
-            .alert("Couldn't update replies", isPresented: $repliesErrorShown) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("Check your connection and try again.")
-            }
+            .appDialog(
+                "Sign Out",
+                isPresented: $showSignOutConfirmation,
+                message: "You'll be signed out. Your drafts and addresses will be here when you sign back in.",
+                actions: [
+                    AppDialogAction("Sign Out") { authManager.signOut() },
+                    AppDialogAction("Cancel", .secondary)
+                ]
+            )
+            .appDialog(
+                "Turn off replies?",
+                isPresented: $showRepliesOffChoice,
+                message: "Replies and reactions stop on all your cards. Hidden ones come back if you turn replies on again; deleted ones are gone for good.",
+                actions: [
+                    AppDialogAction("Hide existing replies") { turnRepliesOff(deleteExisting: false) },
+                    AppDialogAction("Delete existing replies") { turnRepliesOff(deleteExisting: true) },
+                    AppDialogAction("Cancel", .secondary)
+                ]
+            )
+            .appDialog(
+                "Couldn't update notifications",
+                isPresented: $notifyErrorShown,
+                message: "Check your connection and try again.",
+                dismissOnBackdrop: true,
+                actions: [AppDialogAction("OK")]
+            )
+            .appDialog(
+                "Notifications are off",
+                isPresented: $notifySettingsShown,
+                message: "Notifications for CardDrop are turned off in your device's Settings. Turn them on there to get notified.",
+                actions: [
+                    AppDialogAction("Open Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    },
+                    AppDialogAction("Cancel", .secondary)
+                ]
+            )
+            .appDialog(
+                "Couldn't update replies",
+                isPresented: $repliesErrorShown,
+                message: "Check your connection and try again.",
+                dismissOnBackdrop: true,
+                actions: [AppDialogAction("OK")]
+            )
+            .deleteAccountDialogs(deleteFlow)
             .sheet(isPresented: $showOTPVerification) {
                 OTPVerificationView()
                     .environmentObject(authManager)

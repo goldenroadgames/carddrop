@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import Supabase
 
 /// Upgrades an anonymous session to a named account via email + password.

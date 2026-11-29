@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import Supabase
 
 /// Shown instead of the whole app when the account or device is suspended.
@@ -16,6 +17,7 @@ struct SuspendedView: View {
     @ObservedObject private var monitor = SuspensionMonitor.shared
     @State private var showLegal: LegalDocumentService.Document?
     @State private var showAppealForm = false
+    @StateObject private var deleteFlow = DeleteAccountFlow()
     @State private var appeal: AppealService.Appeal?
     @State private var appealLoaded = false
     // False once the account has used up its reinstatements: this suspension is final.
@@ -76,7 +78,7 @@ struct SuspendedView: View {
                 // Delete Account only while someone is signed in; a signed-out
                 // phone has nothing to delete.
                 if authManager.isAuthenticated {
-                    DeleteAccountButton()
+                    DeleteAccountButton(flow: deleteFlow)
                         .font(.body)
                         .padding(.top, 8)
                 }
@@ -91,7 +93,7 @@ struct SuspendedView: View {
 
                 appealSection
 
-                DeleteAccountButton()
+                DeleteAccountButton(flow: deleteFlow)
                     .font(.body)
                     .padding(.top, 8)
             }
@@ -109,6 +111,7 @@ struct SuspendedView: View {
         }
         .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .deleteAccountDialogs(deleteFlow)
         // Hidden behind a spinner until the appeal status is known, so the
         // screen doesn't jump when the Appeal section appears.
         .opacity(appealLoaded || forceFinal || monitor.knownFinal ? 1 : 0)

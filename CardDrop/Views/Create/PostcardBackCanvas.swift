@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct PostcardBackCanvas: View {
     @ObservedObject var draft: PostcardDraft

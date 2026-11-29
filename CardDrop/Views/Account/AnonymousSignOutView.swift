@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct AnonymousSignOutView: View {
     @EnvironmentObject var authManager: AuthManager

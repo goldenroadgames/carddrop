@@ -15,6 +15,7 @@ struct CardDropMosaicBackground: View {
     var tileFont: Font
     var tint: Color = .brandBlue
     var tileOpacity: Double = 0.2
+    var dropOffset: CGFloat = 8       // how far "Drop" sits below "Card"; same as the landing wordmark's dropAttachOffset
     var horizontalGap: CGFloat = 60   // extra space between tiles, on top of each tile's own width
     var verticalGap: CGFloat = 80     // extra space between tile rows, on top of each tile's own height
 
@@ -39,7 +40,12 @@ struct CardDropMosaicBackground: View {
                 // rows above and below — a brick/checkerboard stagger.
                 let rowOffsetX: CGFloat = row.isMultiple(of: 2) ? 0 : spacingX / 2
                 ForEach(-columnsBefore...columnsAfter, id: \.self) { col in
-                    Text("CardDrop")
+                    // "Card" + a dropped "Drop", the same as the real wordmark.
+                    HStack(alignment: .top, spacing: 0) {
+                        Text("Card")
+                        Text("Drop")
+                            .offset(y: dropOffset)
+                    }
                         .font(tileFont)
                         .foregroundColor(tint)
                         .opacity(tileOpacity)

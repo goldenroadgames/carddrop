@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import CoreImage.CIFilterBuiltins
 
 struct InvisibleInkStepView: View {
@@ -146,23 +147,29 @@ struct InvisibleInkStepView: View {
             .background(Color.black)
         }
         .onAppear { textFocused = true }
-        .alert("Content Not Allowed", isPresented: $showBlockAlert) {
-            Button("Edit Message", role: .cancel) { }
-        } message: {
-            Text(ModerationService.alertMessage(
+        .appDialog(
+            "Content Not Allowed",
+            isPresented: $showBlockAlert,
+            message: ModerationService.alertMessage(
                 categories: flaggedCategories, fields: flaggedFields, warning: flaggedWarning,
-                fallback: "Your hidden message may contain \(ModerationService.joinedCategories(flaggedCategories)). Please review it before continuing."))
-        }
-        .alert("Plain Text Only", isPresented: $showQRTextAlert) {
-            Button("Edit Message", role: .cancel) { }
-        } message: {
-            Text(QRTextRules.message)
-        }
-        .alert("Can't Check Content", isPresented: $showUnavailableAlert) {
-            Button("OK", role: .cancel) { }
-        } message: {
-            Text("We can't check your content right now. Please try again in a moment.")
-        }
+                fallback: "Your hidden message may contain \(ModerationService.joinedCategories(flaggedCategories)). Please review it before continuing."),
+            dismissOnBackdrop: true,
+            actions: [AppDialogAction("Edit Message")]
+        )
+        .appDialog(
+            "Plain Text Only",
+            isPresented: $showQRTextAlert,
+            message: QRTextRules.message,
+            dismissOnBackdrop: true,
+            actions: [AppDialogAction("Edit Message")]
+        )
+        .appDialog(
+            "Can't Check Content",
+            isPresented: $showUnavailableAlert,
+            message: "We can't check your content right now. Please try again in a moment.",
+            dismissOnBackdrop: true,
+            actions: [AppDialogAction("OK")]
+        )
     }
 
     private func makeQRCode(from string: String) -> UIImage? {

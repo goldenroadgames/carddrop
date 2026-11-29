@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct MainTabView: View {
     @EnvironmentObject var authManager: AuthManager
@@ -45,15 +46,14 @@ struct MainTabView: View {
             // A tapped push is about a sent card: show the Postcards tab.
             if push.pendingCardID != nil && selectedTab == .profile && !profileIsDirty { selectedTab = .postcards }
         }
-        .alert("Unsaved Changes", isPresented: $showUnsavedAlert) {
-            Button("Discard Changes", role: .destructive) {
-                profileIsDirty = false
-                switchTo(intendedTab)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Your profile changes haven't been saved.")
-        }
+        .appDialog("Unsaved Changes", isPresented: $showUnsavedAlert,
+                   message: "Your profile changes haven't been saved.", actions: [
+                    AppDialogAction("Discard Changes") {
+                        profileIsDirty = false
+                        switchTo(intendedTab)
+                    },
+                    AppDialogAction("Cancel", .secondary)
+                   ])
         .sheet(isPresented: $showSignInGate) {
             SubscribeGateView(onSuccess: {
                 showSignInGate = false
