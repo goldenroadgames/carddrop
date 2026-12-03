@@ -377,6 +377,16 @@ class PostcardDraft: ObservableObject {
         subjectCutoutComposedImage = renderedCutout(at: frameSize)
     }
 
+    /// Safe zone for a card with a Classic border: this fraction of the photo's width (the area
+    /// inside the border), measured in from the photo edge. Every safe-zone limit (captions,
+    /// single emoji, QR corners, the dashed guide) reads this one number.
+    static let classicSafeZoneFraction: CGFloat = 0.03
+
+    /// Style It shows the card as if it were the 4x6 and hides what the cut removes: 0.125" of
+    /// bleed per side is 55.5 print pixels on the 2775-wide bleed canvas (a 6x9 card is cut
+    /// 37.5 px, so it keeps slightly more than the editor shows).
+    static let styleItTrimInsetPx: CGFloat = 55.5
+
     /// The photo area inside `frameSize` once the border's inset is taken off.
     func imageAreaSize(in frameSize: CGSize) -> CGSize {
         let fractions: (x: Double, y: Double)

@@ -99,10 +99,13 @@ private struct InspireSwipeDeckView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var store = InspireGalleryStore.shared
     @State private var currentIndex: Int
-    // A new card ALWAYS takes focus showing After (the finished front) —
-    // Before is only ever reached by the user manually tapping the
-    // Before/After toggle below the photo, never automatically.
-    @State private var showingAfter = true
+    // A new card opens on its Original photo, holds briefly, then fades into
+    // the finished postcard (presentCard). After that the user switches back
+    // and forth with the toggle below the photo.
+    @State private var showingAfter = false
+    // True once the user taps the Before/After control (or the original) on this
+    // card; the automatic fade into the postcard then stands down.
+    @State private var userToggled = false
     // Starts paused — no autoplay. The user chooses manual (arrow)
     // navigation or taps resume to let it auto-advance through the
     // finished images on a timer (slideshow never auto-shows Before).
@@ -119,6 +122,8 @@ private struct InspireSwipeDeckView: View {
     // Measured once the control pill lays out — used to position it
     // directly below the photo, mirroring how the label sits directly above it.
     @State private var controlsHeight: CGFloat = 60
+    // Bumped by "Try Again" when the finished postcard fails to download.
+    @State private var frontRetry = 0
     // Called (in addition to this view's own dismiss()) when Close is
     // tapped, so closing the deck also closes the grid behind it — the
     // user shouldn't land back on the grid after leaving the deck.
@@ -126,7 +131,11 @@ private struct InspireSwipeDeckView: View {
 
     // Matches SampleCardCarousel's transitionDuration — same soothing pace.
     private static let crossfadeDuration = 2.0
-    private static let finishedHold: UInt64 = 6_000_000_000
+    private static let finishedHold: UInt64 = 4_000_000_000
+    // A card opens on its original photo for this long, then fades into the postcard.
+    private static let originalHold: UInt64 = 1_500_000_000
+    // If the original hasn't loaded by then (or the card has none), go straight to the postcard.
+    private static let originalLoadTimeout: UInt64 = 2_000_000_000
 
     init(startIndex: Int, onClose: @escaping () -> Void) {
         _currentIndex = State(initialValue: startIndex)
@@ -187,6 +196,16 @@ private struct InspireSwipeDeckView: View {
             .clipShape(Capsule())
             .padding(.bottom, 32)
         }
+        // A list refresh replaces the cards; stay on the same card (matched by id).
+        .onChange(of: store.cards) { old, new in
+            guard old.indices.contains(currentIndex) else { return }
+            let id = old[currentIndex].id
+            if let index = new.firstIndex(where: { $0.id == id }) {
+                currentIndex = index
+            } else if !new.isEmpty {
+                currentIndex = min(currentIndex, new.count - 1)
+            }
+        }
         .task(id: "\(currentIndex)-\(replayCount)") { await runCycle() }
         .task(id: currentIndex) {
             if store.cards.indices.contains(currentIndex) {
@@ -194,13 +213,8 @@ private struct InspireSwipeDeckView: View {
             }
         }
         .task(id: currentIndex) {
-            // Deliberately doesn't clear rawUIImage first — keeps showing
-            // the previous card's raw photo (briefly, harmlessly) instead
-            // of flashing blank while the new one fetches. Most noticeable
-            // the first time a card's raw photo is fetched this session
-            // (e.g. right after wrapping around to a card not visited yet).
             if store.cards.indices.contains(currentIndex) {
-                await loadRawImage(for: store.cards[currentIndex])
+                await presentCard(store.cards[currentIndex])
             }
         }
     }
@@ -219,9 +233,37 @@ private struct InspireSwipeDeckView: View {
         }
     }
 
-    private func loadRawImage(for card: InspireCard) async {
-        guard let image = await InspireImageCache.shared.image(card.card_id, .before, from: card.beforeURL) else { return }
-        rawUIImage = image
+    /// A card opens on its original photo, holds, then fades into the finished
+    /// postcard; after that the user switches with the control. A card with no
+    /// original (or one that is too slow to load) goes straight to the postcard.
+    private func presentCard(_ card: InspireCard) async {
+        rawUIImage = nil
+        showingAfter = false
+        userToggled = false
+        let raw = await loadOriginal(for: card)
+        guard !Task.isCancelled else { return }
+        guard let raw else {
+            withAnimation(.easeInOut(duration: Self.crossfadeDuration)) { showingAfter = true }
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.25)) { rawUIImage = raw }
+        try? await Task.sleep(nanoseconds: Self.originalHold)
+        guard !Task.isCancelled, !userToggled else { return }
+        withAnimation(.easeInOut(duration: Self.crossfadeDuration)) { showingAfter = true }
+    }
+
+    /// The original photo, or nil if the card has none or it takes too long.
+    private func loadOriginal(for card: InspireCard) async -> UIImage? {
+        await withTaskGroup(of: UIImage?.self) { group in
+            group.addTask { await InspireImageCache.shared.image(card.card_id, .before, from: card.beforeURL) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: Self.originalLoadTimeout)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
     }
 
     private func cardView(for card: InspireCard) -> some View {
@@ -252,24 +294,59 @@ private struct InspireSwipeDeckView: View {
                     }
                 }
                 .opacity(showingAfter ? 0 : 1)
-                // Tapping the Original photo itself does the same thing as
-                // "Show Postcard" — deliberately one-directional: tapping
-                // the postcard does NOT switch to Original, only the
-                // control below does that, so admiring/swiping the
-                // postcard (the primary content) never accidentally toggles.
+                // Tapping whichever picture is showing switches to the other (same as
+                // the control below). Swipes still change cards: they need 40 pt of
+                // movement, a tap doesn't.
                 .contentShape(Rectangle())
                 .onTapGesture { if !showingAfter { toggleBeforeAfter() } }
                 .allowsHitTesting(!showingAfter)
                 .position(x: centerX, y: centerY)
 
-                InspireCachedImage(card: card, kind: .front) { image, _ in
-                    if let image {
-                        Image(uiImage: image).resizable()
-                            .frame(width: frontSize.width, height: frontSize.height)
+                InspireCachedImage(card: card, kind: .front) { image, failed in
+                    ZStack {
+                        if let image {
+                            Image(uiImage: image).resizable()
+                        } else {
+                            // Never an empty frame: show the grid thumbnail (already on the
+                            // device) while the full postcard loads. An empty view here also
+                            // gave the loader nothing to attach to, so it never started.
+                            if let thumb = InspireImageCache.memoryImage(card.card_id, .thumb) {
+                                Image(uiImage: thumb).resizable()
+                            } else {
+                                Color(.secondarySystemBackground)
+                            }
+                            if failed {
+                                VStack(spacing: 8) {
+                                    Text("Couldn't load")
+                                        .font(.system(size: 17, weight: .medium))
+                                        .foregroundColor(.primary)
+                                    Button(action: { frontRetry += 1 }) {
+                                        Text("Try Again")
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .foregroundColor(.brandBlue)
+                                    }
+                                }
+                                .padding(16)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                            } else {
+                                ProgressView()
+                            }
+                        }
                     }
+                    .frame(width: frontSize.width, height: frontSize.height)
                 }
+                // A fresh view per card (and per retry), so one card's loaded picture
+                // is never carried over to the next card.
+                .id("\(card.card_id)-\(frontRetry)")
                 .opacity(showingAfter ? 1 : 0)
+                .contentShape(Rectangle())
+                .onTapGesture { if showingAfter { toggleBeforeAfter() } }
+                .allowsHitTesting(showingAfter)
                 .position(x: centerX, y: centerY)
+
+                if !showingAfter && rawUIImage == nil {
+                    ProgressView().position(x: centerX, y: centerY)
+                }
 
                 // Label — pinned directly above whichever photo is
                 // currently showing, using ITS actual fitted height, so it
@@ -281,7 +358,7 @@ private struct InspireSwipeDeckView: View {
                         .font(.headline)
                         .fontWeight(.regular)
                         .foregroundColor(.black)
-                        .opacity(showingAfter ? 0 : 1)
+                        .opacity(showingAfter || rawUIImage == nil ? 0 : 1)
                         .background(
                             GeometryReader { g in
                                 Color.clear.onAppear { beforeLabelHeight = g.size.height }
@@ -311,14 +388,17 @@ private struct InspireSwipeDeckView: View {
         }
     }
 
-    /// Waits out this card's dwell time, then — only if playing — advances
-    /// to the next card. Never touches `showingAfter`: Before is reached
-    /// ONLY by the user tapping the Before/After toggle, never
-    /// automatically. Cancelled and restarted fresh (resetting the dwell
-    /// timer) by the combined task id below, whenever the card changes OR
-    /// the user toggles Before/After.
+    /// Waits out this card's dwell time (original hold + fade + postcard hold),
+    /// then — only if playing — advances to the next card. Doesn't touch
+    /// `showingAfter`; presentCard does that. Cancelled and restarted fresh
+    /// (resetting the dwell timer) by the combined task id below, whenever the
+    /// card changes OR the user toggles Before/After.
     private func runCycle() async {
-        try? await Task.sleep(nanoseconds: Self.finishedHold)
+        // On arrival: original hold + fade + postcard hold. After the user toggled,
+        // just the postcard hold.
+        let wait = userToggled ? Self.finishedHold
+                               : Self.originalHold + UInt64(Self.crossfadeDuration * 1_000_000_000) + Self.finishedHold
+        try? await Task.sleep(nanoseconds: wait)
         guard !Task.isCancelled else { return }
 
         while isPaused {
@@ -331,19 +411,21 @@ private struct InspireSwipeDeckView: View {
     /// Shared by the Before/After toggle button and tapping the Original
     /// photo directly — same action either way.
     private func toggleBeforeAfter() {
+        userToggled = true
         withAnimation(.easeInOut(duration: Self.crossfadeDuration)) { showingAfter.toggle() }
         replayCount += 1
     }
 
     /// Wraps around in both directions — reaching the end loops back to the
-    /// first card, and going back past the first loops to the last. Always
-    /// forces the new card to show After — Before never carries over from
-    /// whatever the previous card was showing.
+    /// first card, and going back past the first loops to the last. The new
+    /// card always starts on its original photo, whatever the previous card
+    /// was showing.
     private func advance(by delta: Int) {
         guard !store.cards.isEmpty else { return }
-        withAnimation(.easeInOut(duration: Self.crossfadeDuration)) {
-            currentIndex = (currentIndex + delta + store.cards.count) % store.cards.count
-            showingAfter = true
-        }
+        // The new card opens on its original photo (presentCard loads it, holds,
+        // then fades into the postcard), so reset to the original right away.
+        rawUIImage = nil
+        showingAfter = false
+        currentIndex = (currentIndex + delta + store.cards.count) % store.cards.count
     }
 }

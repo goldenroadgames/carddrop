@@ -244,6 +244,7 @@ struct BurstCaptionEditPanel: View {
                     TextEditor(text: $overlay.text)
                         .frame(minHeight: 44, maxHeight: 66)
                         .scrollContentBackground(.hidden)
+                        .textInputAutocapitalization(.never)    // typed as written, no automatic capitals
                         .focused($textFocused)
                         .onKeyPress(.tab) { .handled }
                 }

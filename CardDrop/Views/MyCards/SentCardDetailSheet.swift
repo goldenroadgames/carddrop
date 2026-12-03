@@ -1007,7 +1007,7 @@ enum CardImageSharing {
         }
         return total > 0 && Double(white) / Double(total) >= 0.9
     }
-    private static let ghostOpacities: [CGFloat] = [0.28, 0.45, 0.62]  // highest ghost first
+    private static let ghostOpacities: [CGFloat] = [0.45, 0.62]  // highest ghost first (faintest 0.28 removed 29Nov26)
     private static let ghostStep: CGFloat = 0.32  // gap between copies, as a fraction of the font size
     // One faint copy just BELOW the landed one, as if it had bounced up off a floor.
     private static let bounceOffset: CGFloat = 0.18  // below the landed copy, as a fraction of the font size

@@ -171,12 +171,12 @@ struct PostcardFrontCanvas: View {
         let isLandscapeGreetings = imageAreaSize.width >= imageAreaSize.height
         let greetingsReferenceWidth: CGFloat = isLandscapeGreetings ? 2775 : 1875
         let greetingsDisplayScale = imageAreaSize.width / greetingsReferenceWidth
-        if let rendered = GreetingsBadgeRenderer.render(overlay: greeting, isLandscape: isLandscapeGreetings) {
+        if let rendered = GreetingsBadgeRenderer.render(overlay: greeting, isLandscape: isLandscapeGreetings, classicBorder: border == .whiteBorder) {
             // Badge always sizes itself to its true rendered content —
             // Tilt's clearance from the card's left/right edges is
             // guaranteed by the rotated-bounding-box math in
             // GreetingsFixedPosition.center().
-            let baseCenter = greeting.fixedPosition.center(badgeSize: rendered.size, canvasSize: CGSize(width: greetingsReferenceWidth, height: greetingsReferenceWidth * imageAreaSize.height / imageAreaSize.width))
+            let baseCenter = greeting.fixedPosition.center(badgeSize: rendered.size, canvasSize: CGSize(width: greetingsReferenceWidth, height: greetingsReferenceWidth * imageAreaSize.height / imageAreaSize.width), classicBorder: border == .whiteBorder)
             let center = CGPoint(x: baseCenter.x + greeting.groupOffset.width, y: baseCenter.y + greeting.groupOffset.height)
             let w = rendered.size.width * greetingsDisplayScale
             let h = rendered.size.height * greetingsDisplayScale

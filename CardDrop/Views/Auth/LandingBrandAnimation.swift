@@ -170,6 +170,13 @@ struct LandingBrandAnimation<Controls: View>: View {
         Font(UIFont(name: "Inter-ExtraBold", size: Layout.wordmarkFontSize) ?? UIFont.boldSystemFont(ofSize: Layout.wordmarkFontSize))
     }
 
+    // Extra height for the pile's frame (the wordmark moves up and the description down by half of
+    // it each) so a tilted portrait card isn't clipped. Limited to the free space the carousel
+    // already leaves (carouselHeight minus the card and the frame's own 36), so nothing overflows.
+    private func pileExtraHeight(_ carouselHeight: CGFloat) -> CGFloat {
+        max(0, min(44, carouselHeight - carouselHeight / 1.2 - 36))
+    }
+
     var body: some View {
         GeometryReader { geo in
             // Whatever's left between the wordmark block and the
@@ -250,7 +257,7 @@ struct LandingBrandAnimation<Controls: View>: View {
                             }
                         )
 
-                        SampleCardCarousel(stockImageNames: stockImageNames, imageNames: sampleImageNames, cardHeight: carouselHeight / 1.2, maxCardWidth: geo.size.width)
+                        SampleCardCarousel(stockImageNames: stockImageNames, imageNames: sampleImageNames, cardHeight: carouselHeight / 1.2, extraClipHeight: pileExtraHeight(carouselHeight), maxCardWidth: geo.size.width)
 
                         Text(description)
                             .font(.callout.weight(.semibold))

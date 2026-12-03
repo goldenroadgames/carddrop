@@ -21,8 +21,8 @@ enum EmojiWandConfig {
     // the bottom and biggest at the top. The size range runs from
     // the small end to the big end, then each drop varies by the jitter so
     // it isn't uniform.
-    static let rainCount = 16
-    static let rainSizeRange: ClosedRange<CGFloat> = 0.09...0.19
+    static let rainCount = 15
+    static let rainSizeRange: ClosedRange<CGFloat> = 0.09...0.19   // original values, restored 2Dec26 (fractions of card width, same on iPhone and iPad)
     static let rainSizeJitter: ClosedRange<CGFloat> = 0.85...1.15
     // Rain/bubble emoji never touch when first made: each pair keeps this
     // multiple of their average size between centers (1 = just touching).
@@ -197,17 +197,18 @@ struct EmojiGroup: Identifiable, Equatable {
 
     // MARK: Safe zone (single emoji only; rain and bubbles run free to the edge)
 
-    /// 0.5in from the card edge, in this canvas's points (same rule as captions).
-    static func safeRect(canvas: CGSize) -> CGRect {
+    /// 0.5in from the card edge, in this canvas's points (same rule as captions); with a Classic
+    /// border, the shared safe-zone share of the photo (PostcardDraft.classicSafeZoneFraction)'s width (the border already clears the card edge).
+    static func safeRect(canvas: CGSize, classicBorder: Bool = false) -> CGRect {
         let reference: CGFloat = canvas.width >= canvas.height ? 2775 : 1875
-        let inset = 150 * canvas.width / reference
+        let inset = classicBorder ? PostcardDraft.classicSafeZoneFraction * canvas.width : 150 * canvas.width / reference
         return CGRect(x: inset, y: inset, width: canvas.width - 2 * inset, height: canvas.height - 2 * inset)
     }
 
     /// A move of `translation` limited so a single emoji stays inside the safe zone.
-    func clampedMove(_ translation: CGSize, canvas: CGSize) -> CGSize {
+    func clampedMove(_ translation: CGSize, canvas: CGSize, classicBorder: Bool = false) -> CGSize {
         guard kind == .single else { return translation }
-        let b = bounds(canvas: canvas), r = Self.safeRect(canvas: canvas)
+        let b = bounds(canvas: canvas), r = Self.safeRect(canvas: canvas, classicBorder: classicBorder)
         func limit(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat { lo <= hi ? min(max(v, lo), hi) : 0 }
         return CGSize(width: limit(translation.width, r.minX - b.minX, r.maxX - b.maxX),
                       height: limit(translation.height, r.minY - b.minY, r.maxY - b.maxY))
@@ -215,9 +216,9 @@ struct EmojiGroup: Identifiable, Equatable {
 
     /// A pinch factor limited so a single emoji stays inside the safe zone.
     /// Shrinking is always allowed.
-    func clampedStretch(_ factor: CGFloat, canvas: CGSize) -> CGFloat {
+    func clampedStretch(_ factor: CGFloat, canvas: CGSize, classicBorder: Bool = false) -> CGFloat {
         guard kind == .single, factor > 1 else { return factor }
-        let r = Self.safeRect(canvas: canvas)
+        let r = Self.safeRect(canvas: canvas, classicBorder: classicBorder)
         func fits(_ f: CGFloat) -> Bool { r.contains(bounds(canvas: canvas, extraScale: f)) }
         if fits(factor) { return factor }
         guard fits(1) else { return 1 }

@@ -86,6 +86,33 @@ actor InspireImageCache {
         }
     }
 
+    /// Downloads the finished postcard and the original photo for these cards
+    /// to disk (a few at a time), skipping any already there. Writes the bytes
+    /// straight to disk without decoding, so pre-downloading a batch doesn't
+    /// fill memory with large images.
+    func prefetchDeckImages(cards: [InspireCard]) async {
+        var index = 0
+        while index < cards.count {
+            let batch = cards[index..<min(index + 3, cards.count)]
+            await withTaskGroup(of: Void.self) { group in
+                for card in batch {
+                    group.addTask { await self.saveToDisk(card.card_id, .front, from: card.frontURL) }
+                    group.addTask { await self.saveToDisk(card.card_id, .before, from: card.beforeURL) }
+                }
+            }
+            index += 3
+        }
+    }
+
+    private func saveToDisk(_ id: UUID, _ kind: InspireImageKind, from url: URL) async {
+        let file = directory.appendingPathComponent(Self.name(id, kind))
+        if FileManager.default.fileExists(atPath: file.path) { return }
+        guard let (data, response) = try? await session.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              UIImage(data: data) != nil else { return }   // only keep files that really are images
+        try? data.write(to: file, options: .atomic)
+    }
+
     /// Deletes cached files for cards that are no longer in the gallery.
     func prune(keeping ids: Set<UUID>) {
         let keep = Set(ids.map { $0.uuidString.lowercased() })

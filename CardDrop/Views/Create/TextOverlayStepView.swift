@@ -412,6 +412,10 @@ struct TextOverlayStepView: View {
                 .padding(.top, -15)
 
                 // Canvas
+                // Trim: 0.125" of bleed per side at the 4x6 size (the smaller card, so the cut
+                // that removes the most), as a share of the full bleed canvas.
+                let trimInset: CGFloat = PostcardDraft.styleItTrimInsetPx
+                    * frameSize.width / (draft.orientation == .landscape ? CardRenderer.frontLongSideBleed : CardRenderer.frontShortSideBleed)
                 ZStack {
                     (draft.border == .whiteBorder || draft.border == .decorative) ? Color.white : Color.black
 
@@ -575,6 +579,7 @@ struct TextOverlayStepView: View {
                                     }
                                 ),
                                 canvasSize: imgSize,
+                                classicBorder: draft.border == .whiteBorder,
                                 isSelected: selectedGreetingsIndex == draft.greetingsOverlays.firstIndex(where: { $0.id == overlay.id }),
                                 onMovingChanged: { objectMoving = $0 },
                                 onSelect: {
@@ -624,6 +629,7 @@ struct TextOverlayStepView: View {
                                 ),
                                 canvasSize: imgSize,
                                 printCanvasSize: printCanvasSize,
+                                classicBorder: draft.border == .whiteBorder,
                                 controlsOpen: isCoveringControlsOpen,
                                 onMovingChanged: { objectMoving = $0 },
                                 onSelect: {
@@ -661,7 +667,7 @@ struct TextOverlayStepView: View {
                         Rectangle()
                             .strokeBorder(Color.white.opacity(0.95), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
                             .shadow(color: .black.opacity(0.6), radius: 0.8)
-                            .padding(printCanvasSize.width > 0 ? 150 * imgSize.width / printCanvasSize.width : 0)
+                            .padding(draft.border == .whiteBorder ? PostcardDraft.classicSafeZoneFraction * imgSize.width : (printCanvasSize.width > 0 ? 150 * imgSize.width / printCanvasSize.width : 0))   // Classic border: the shared safe-zone share of the photo (PostcardDraft.classicSafeZoneFraction)
                             .frame(width: imgSize.width, height: imgSize.height)
                             .opacity(objectMoving ? 1 : 0)
                             .animation(.easeInOut(duration: 0.15), value: objectMoving)
@@ -679,6 +685,7 @@ struct TextOverlayStepView: View {
                                 ),
                                 canvasSize: imgSize,
                                 printCanvasSize: printCanvasSize,
+                                classicBorder: draft.border == .whiteBorder,
                                 isSelected: selectedQRIndex == draft.qrOverlays.firstIndex(where: { $0.id == overlay.id }),
                                 onSelect: {
                                     selectedQRIndex = draft.qrOverlays.firstIndex(where: { $0.id == overlay.id })
@@ -698,6 +705,10 @@ struct TextOverlayStepView: View {
                     .clipped()
                 }
                 .frame(width: frameSize.width, height: frameSize.height)
+                // Only the part of the card that survives the cut is shown: the bleed strip is
+                // clipped away (the content keeps its full-canvas coordinates, so nothing else moves).
+                .frame(width: frameSize.width - 2 * trimInset, height: frameSize.height - 2 * trimInset)
+                .clipped()
                 .compositingGroup()
                 .shadow(radius: 4)
                 .frame(maxWidth: .infinity)
@@ -937,6 +948,7 @@ struct TextOverlayStepView: View {
                 ),
                 canvasSize: imgSize,
                 printCanvasSize: printCanvasSize,
+                classicBorder: draft.border == .whiteBorder,
                 onDelete: { draft.qrOverlays.remove(at: idx); selectedQRIndex = nil },
                 onDone: { selectedQRIndex = nil }
             )
@@ -955,6 +967,7 @@ struct TextOverlayStepView: View {
                     get: { draft.greetingsOverlays.indices.contains(idx) ? draft.greetingsOverlays[idx] : GreetingsOverlay() },
                     set: { if draft.greetingsOverlays.indices.contains(idx) { draft.greetingsOverlays[idx] = $0 } }
                 ),
+                classicBorder: draft.border == .whiteBorder,
                 isLandscape: draft.orientation == .landscape,
                 isSubjectCutoutActive: draft.subjectCutoutImage != nil,
                 isGeneratingSubjectCutout: isGeneratingSubjectCutout,
@@ -976,11 +989,19 @@ struct TextOverlayStepView: View {
         }
     }
 
+    // Caption Size is stored in points at a reference canvas width. That width used to be
+    // the on-screen photo width, so the same Size drew ~2x larger on an iPhone than on an
+    // iPad. It is now a fixed per-orientation constant (the iPad's widths, 29Nov26), so a
+    // given Size is the same fraction of the card on every device. Captions saved earlier
+    // keep the width they were saved with, so they look unchanged.
+    static let captionReferenceWidthPortrait: CGFloat = 884
+    static let captionReferenceWidthLandscape: CGFloat = 1000
+
     @discardableResult
     private func addTextOverlay(canvasWidth: CGFloat, text: String, style: TextBgStyle, colors: CaptionColorPreset) -> UUID {
-        let width = canvasWidth > 0
-            ? canvasWidth
-            : imageAreaSize(in: postcardFrameSize(availableSize: UIScreen.main.bounds.size)).width
+        let width = draft.orientation == .landscape
+            ? Self.captionReferenceWidthLandscape
+            : Self.captionReferenceWidthPortrait
         var overlay = TextOverlay(at: CGPoint(x: 0.5, y: 0.2), canvasWidth: width)
         overlay.text = text
         overlay.bgStyle = style
@@ -1139,6 +1160,7 @@ struct TextOverlayItemView: View {
     // The border-inset print-resolution canvas size for the current
     // orientation/border (see TextOverlayStepView.printCanvasSize).
     let printCanvasSize: CGSize
+    var classicBorder: Bool = false    // Classic border: safe zone is the shared safe-zone share of the photo (PostcardDraft.classicSafeZoneFraction)
     // True while any editing UI (caption sheet/panel etc.) is open. When it
     // closes, a caption that was resized into the safe zone snaps back inside.
     var controlsOpen: Bool = false
@@ -1165,8 +1187,10 @@ struct TextOverlayItemView: View {
     // constant number of print-canvas points regardless of orientation or
     // border style; converting through displayScale lands it in editor
     // points without needing to know the physical card size here.
+    // Classic border: the border already clears the card edge, so the safe zone is 5% of the
+    // photo (the area inside the border).
     private var safeInset: CGFloat {
-        (0.5 * 300) * displayScale
+        classicBorder ? PostcardDraft.classicSafeZoneFraction * canvasSize.width : (0.5 * 300) * displayScale
     }
 
     // The bubble's true footprint (box/speech/thought background + padding,
@@ -1185,7 +1209,7 @@ struct TextOverlayItemView: View {
                                              haloMargin: overlay.arcHaloMargin(scale: fontScale)) {
             return arcLayout.size
         }
-        let scaledFontSize = min(overlay.fontSize, 60) * fontScale
+        let scaledFontSize = min(overlay.fontSize, 120) * fontScale
         let uiFont = UIFont(name: overlay.resolvedFontName, size: scaledFontSize)
             ?? UIFont.systemFont(ofSize: scaledFontSize)
 
@@ -1193,8 +1217,9 @@ struct TextOverlayItemView: View {
         let basePadV: CGFloat
         switch overlay.bgStyle {
         case .thought:      basePadH = 2 * fontScale;  basePadV = 2 * fontScale
-        case .box:          basePadH = 18 * fontScale; basePadV = 12 * fontScale
-        case .speech, .rectangle: basePadH = 12 * fontScale; basePadV = 12 * fontScale
+        case .box:          basePadH = 24 * fontScale; basePadV = 12 * fontScale
+        case .speech:       basePadH = 15 * fontScale; basePadV = 12 * fontScale
+        case .rectangle:    basePadH = 12 * fontScale; basePadV = 12 * fontScale
         case .none:         basePadH = 5 * fontScale + overlay.glyphOverhang(scale: fontScale); basePadV = 4 * fontScale + overlay.glyphOverhang(scale: fontScale) * 0.75
         }
         let cloudExtra: CGFloat = (overlay.bgStyle == .thought ? 2 : 0) * fontScale
@@ -1204,16 +1229,70 @@ struct TextOverlayItemView: View {
         let bounding = (displayText as NSString).boundingRect(
             with: CGSize(width: boxWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: uiFont],
+            attributes: [.font: uiFont, .kern: overlay.effectiveSpacing * fontScale],
             context: nil
         )
 
         // Mirrors TextOverlayBubbleView's proportional oval/cloud padding.
         let extra = overlay.bubbleExtraPadding(boxWidth: boxWidth, scale: fontScale)
+        // Container text is laid out by arcLayout (see TextOverlayBubbleView.containerText).
+        let textHeight: CGFloat = overlay.arcLayout(boxWidth: boxWidth, scale: fontScale, haloMargin: 0, inContainer: true)
+            .map { ceil($0.size.height) } ?? ceil(overlay.tightenedHeight(bounding.height, font: uiFont))
         return CGSize(
             width:  boxWidth + 2 * (basePadH + cloudExtra + extra.width),
-            height: ceil(bounding.height) + 2 * (basePadV + cloudExtra + extra.height) + tailHeight
+            height: textHeight + 2 * (basePadV + cloudExtra + extra.height) + tailHeight
         )
+    }
+
+    // Half the width/height (on screen) of the VISIBLE shape once rotated, so a tilted caption
+    // can reach the safe line as closely as an upright one. Uses the real outline, not the
+    // upright box around the tilted box (whose empty corners stuck out past the letters):
+    //  - no container: the letters' own area (no padding, no halo margin)
+    //  - pill (.box): a stadium, a segment plus its round end caps
+    //  - thought bubble: an ellipse
+    //  - speech bubble: its traced outline (oval + tail), tilted
+    //  - rectangle: the full box (its corners are real)
+    private func rotatedHalfExtents() -> (CGFloat, CGFloat) {
+        let rad = CGFloat(overlay.rotation) * .pi / 180
+        let c = abs(cos(rad)), sn = abs(sin(rad))
+        var w = containerSize.width, h = containerSize.height
+        if overlay.bgStyle == .none {
+            let boxWidth = overlay.normalizedWidth * printCanvasSize.width
+            let margin = overlay.arcHaloMargin(scale: fontScale)
+            if let arc = overlay.arcLayout(boxWidth: boxWidth, scale: fontScale, haloMargin: margin) {
+                w = max(arc.size.width - 2 * margin, 0)
+                h = max(arc.size.height - 2 * margin, 0)
+            }
+        }
+        let halfW = w * displayScale / 2
+        let halfH = h * displayScale / 2
+        switch overlay.bgStyle {
+        case .box:
+            // Stadium: radius = the shorter half-side; the straight part runs along the longer axis.
+            let r = min(halfW, halfH)
+            if halfW >= halfH {
+                let seg = halfW - r
+                return (seg * c + r, seg * sn + r)
+            } else {
+                let seg = halfH - r
+                return (seg * sn + r, seg * c + r)
+            }
+        case .thought:
+            return (sqrt(halfW * halfW * c * c + halfH * halfH * sn * sn),
+                    sqrt(halfW * halfW * sn * sn + halfH * halfH * c * c))
+        case .speech:
+            // The traced oval-plus-tail outline itself, tilted: its real extent, tail included
+            // (the tail is on one side, so use the larger reach on each axis).
+            let rect = CGRect(x: -halfW, y: -halfH, width: halfW * 2, height: halfH * 2)
+            let outline = SpeechBubbleShape(tailPosition: overlay.tailHPosition, tailOnBottom: !overlay.tailFlippedV)
+                .path(in: rect).cgPath
+            var rot = CGAffineTransform(rotationAngle: rad)
+            guard let tilted = outline.copy(using: &rot) else { return (halfW * c + halfH * sn, halfW * sn + halfH * c) }
+            let b = tilted.boundingBoxOfPath
+            return (max(abs(b.minX), abs(b.maxX)), max(abs(b.minY), abs(b.maxY)))
+        default:
+            return (halfW * c + halfH * sn, halfW * sn + halfH * c)
+        }
     }
 
     // Hard-stops `proposed` (an absolute center point in canvasSize's
@@ -1226,12 +1305,7 @@ struct TextOverlayItemView: View {
         // containerSize is at print-canvas scale (same space TextOverlayBubbleView
         // itself lays out at), so it must be scaled by displayScale here to
         // get the actual on-screen size.
-        let rad = CGFloat(overlay.rotation) * .pi / 180
-        let size = containerSize
-        let halfW = (size.width  * displayScale) / 2
-        let halfH = (size.height * displayScale) / 2
-        let boundHalfW = abs(halfW * cos(rad)) + abs(halfH * sin(rad))
-        let boundHalfH = abs(halfW * sin(rad)) + abs(halfH * cos(rad))
+        let (boundHalfW, boundHalfH) = rotatedHalfExtents()
 
         let minX = safeInset + boundHalfW
         let maxX = canvasSize.width - safeInset - boundHalfW
@@ -1317,8 +1391,12 @@ struct TextOverlayEditPanel: View {
     // Same bounds the old on-canvas resize handle enforced (min ~80pt wide,
     // max 92% of the canvas).
     private var widthRange: ClosedRange<Double> {
-        guard canvasSize.width > 0 else { return 0.1...0.92 }
-        let minFraction = min(0.92, Double(80 / canvasSize.width))
+        // Uses the caption's own reference width (fixed per orientation for new captions),
+        // not the on-screen width, so the narrowest container is the same fraction of the
+        // card on an iPhone and an iPad.
+        let ref = overlay.canvasWidth > 0 ? overlay.canvasWidth : canvasSize.width
+        guard ref > 0 else { return 0.1...0.92 }
+        let minFraction = min(0.92, Double(80 / ref))
         return minFraction...0.92
     }
 
@@ -1384,11 +1462,13 @@ struct TextOverlayEditPanel: View {
                     .lineSpacing(-4)                        // tighter lines so three fit (a guess: negative spacing)
                     .frame(minHeight: 96, maxHeight: 96)    // three lines (hard line breaks are allowed)
                     .scrollContentBackground(.hidden)
+                    .textInputAutocapitalization(.never)    // captions are typed as written, no automatic capitals
                     .focused($textFocused)
                     .onKeyPress(.tab) { .handled }
                     .onChange(of: overlay.text) { _, new in
                         if new.count > charLimit { overlay.text = String(new.prefix(charLimit)) }
                         if overlay.widthAutoFit { overlay.autoFitWidth() }
+                        else if !overlay.widthSetByHand { overlay.widenToFit() }
                     }
             }
             .padding(4)
@@ -1428,10 +1508,8 @@ struct TextOverlayEditPanel: View {
                         get: { Double(overlay.fontSize) },
                         set: { overlay.fontSize = CGFloat($0) }
                     ),
-                    in: 16...60, step: 1
+                    in: 32...120, step: 1
                 )
-                Text("\(Int(overlay.fontSize))")
-                    .font(.caption).foregroundColor(.secondary).frame(width: 26)
                 Button(action: { overlay.isBold.toggle() }) {
                     Text("B")
                         .font(.custom("Georgia-Bold", size: 16))
@@ -1554,6 +1632,12 @@ struct TextOverlayEditPanel: View {
                         }
                     }
 
+                    // Rectangle only: left / center / right justification.
+                    if overlay.bgStyle == .rectangle {
+                        Divider().frame(height: 24)
+                        alignButtons
+                    }
+
                     // (Background color now leads this strip, and the Border
                     // toggle lives on its own row above.)
                 }
@@ -1580,6 +1664,7 @@ struct TextOverlayEditPanel: View {
                                 if overlay.bgStyle == .none, let fit = overlay.fittedWidthFraction() { w = min(w, max(fit, CGFloat(widthRange.lowerBound))) }
                                 overlay.normalizedWidth = w
                                 overlay.widthAutoFit = false   // user chose a width — stop auto-fitting
+                                overlay.widthSetByHand = true
                             }
                         ),
                         in: widthRange
@@ -1603,27 +1688,46 @@ struct TextOverlayEditPanel: View {
                 .frame(maxWidth: .infinity)
             }
 
-            // Save and trash on the left; Arc (containerless captions only) under Rotate on the right.
+            // Lines (left) and Spacing (right): every caption style.
             HStack(spacing: 14) {
                 HStack(spacing: 8) {
-                    Button("Save", action: onDone)
-                        .savePill()
-
-                    Button(action: onDelete) {
-                        Image(systemName: "trash").foregroundColor(.red)
-                    }
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-
-                    Spacer(minLength: 0)
+                    Text("Lines").font(.caption).foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Slider(
+                        value: Binding(
+                            get: { overlay.lineSpacing },
+                            set: { overlay.lineSpacing = $0 }
+                        ),
+                        in: TextOverlay.lineSpacingRange
+                    )
+                    resetButton("Default line spacing") { overlay.lineSpacing = TextOverlay.defaultLineSpacing }
                 }
                 .frame(maxWidth: .infinity)
 
                 HStack(spacing: 8) {
-                    if overlay.bgStyle == .none {
+                    Text("Spacing").font(.caption).foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Slider(
+                        value: Binding(
+                            get: { overlay.spacing },
+                            set: { overlay.spacing = $0 }
+                        ),
+                        in: 0...30
+                    )
+                    resetButton("Normal spacing") { overlay.spacing = 0 }
+                }
+                .frame(maxWidth: .infinity)
+            }
+
+            // Arc: containerless captions only.
+            if overlay.bgStyle == .none {
+                HStack(spacing: 14) {
+                    HStack(spacing: 8) {
                         Text("Arc").font(.caption).foregroundColor(.secondary)
                             .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                            .fixedSize(horizontal: true, vertical: false)
                         Slider(
                             value: Binding(
                                 get: { overlay.arc },
@@ -1633,8 +1737,23 @@ struct TextOverlayEditPanel: View {
                         )
                         resetButton("Flat") { overlay.arc = 0 }
                     }
+                    .frame(maxWidth: .infinity)
+                    Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
                 }
-                .frame(maxWidth: .infinity)
+            }
+
+            // Save and trash.
+            HStack(spacing: 8) {
+                Button("Save", action: onDone)
+                    .savePill()
+
+                Button(action: onDelete) {
+                    Image(systemName: "trash").foregroundColor(.red)
+                }
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+
+                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal)
@@ -1645,6 +1764,8 @@ struct TextOverlayEditPanel: View {
         // the user has set the width by hand (widthAutoFit cleared).
         .onChange(of: overlay.fontName) { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } else { overlay.widenToFit() } }
         .onChange(of: overlay.fontSize) { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } else { overlay.widenToFit() } }
+        .onChange(of: overlay.lineSpacing) { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } else { overlay.widenToFit() } }
+        .onChange(of: overlay.spacing)  { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } else { overlay.widenToFit() } }
         .onChange(of: overlay.isBold)   { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } else { overlay.widenToFit() } }
         .onChange(of: overlay.isItalic) { _, _ in if overlay.widthAutoFit { overlay.autoFitWidth() } else { overlay.widenToFit() } }
     }
@@ -1656,6 +1777,7 @@ struct QROverlayItemView: View {
     @Binding var overlay: QROverlay
     let canvasSize: CGSize
     let printCanvasSize: CGSize
+    var classicBorder: Bool = false    // Classic border: corner inset is the shared safe-zone share of the photo (PostcardDraft.classicSafeZoneFraction)
     let isSelected: Bool
     let onSelect: () -> Void
 
@@ -1699,7 +1821,7 @@ struct QROverlayItemView: View {
                     let ny = overlay.normalizedPosition.y + value.translation.height / canvasSize.height
                     var updated = overlay
                     updated.normalizedPosition = CGPoint(x: max(0, min(1, nx)), y: max(0, min(1, ny)))
-                    updated.snapToNearestCorner(canvasSize: canvasSize, printCanvasSize: printCanvasSize)
+                    updated.snapToNearestCorner(canvasSize: canvasSize, printCanvasSize: printCanvasSize, classicBorder: classicBorder)
                     overlay = updated
                 }
         )
@@ -1708,7 +1830,7 @@ struct QROverlayItemView: View {
         .onAppear {
             guard canvasSize.width > 0, canvasSize.height > 0 else { generateQR(); return }
             var updated = overlay
-            updated.snapToNearestCorner(canvasSize: canvasSize, printCanvasSize: printCanvasSize)
+            updated.snapToNearestCorner(canvasSize: canvasSize, printCanvasSize: printCanvasSize, classicBorder: classicBorder)
             overlay = updated
             generateQR()
         }
@@ -1737,6 +1859,7 @@ struct QROverlayEditPanel: View {
     @Binding var overlay: QROverlay
     let canvasSize: CGSize
     let printCanvasSize: CGSize
+    var classicBorder: Bool = false
     var onDelete: () -> Void
     var onDone: () -> Void
 
@@ -1762,7 +1885,7 @@ struct QROverlayEditPanel: View {
 
                     Button(action: {
                         var updated = overlay
-                        updated.flipHorizontal(canvasSize: canvasSize, printCanvasSize: printCanvasSize)
+                        updated.flipHorizontal(canvasSize: canvasSize, printCanvasSize: printCanvasSize, classicBorder: classicBorder)
                         overlay = updated
                     }) {
                         Image(systemName: "arrow.left.and.right")
@@ -1775,7 +1898,7 @@ struct QROverlayEditPanel: View {
 
                     Button(action: {
                         var updated = overlay
-                        updated.flipVertical(canvasSize: canvasSize, printCanvasSize: printCanvasSize)
+                        updated.flipVertical(canvasSize: canvasSize, printCanvasSize: printCanvasSize, classicBorder: classicBorder)
                         overlay = updated
                     }) {
                         Image(systemName: "arrow.up.and.down")

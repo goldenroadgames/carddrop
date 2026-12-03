@@ -37,12 +37,23 @@ extension TextOverlay {
     /// `scale` and `boxWidth` are the same already-scaled values
     /// TextOverlayBubbleView receives. `haloMargin` is extra room on every
     /// side so the halo isn't clipped by the Canvas.
-    func arcLayout(boxWidth: CGFloat, scale: CGFloat, haloMargin: CGFloat) -> ArcLayout? {
-        guard bgStyle == .none else { return nil }
+    /// `inContainer`: lay out the text of a captioned container (bubble, box, pill, rectangle) with
+    /// this same code, always flat and centered, so Lines, Spacing and wrapping behave exactly
+    /// as they do without a container.
+    func arcLayout(boxWidth: CGFloat, scale: CGFloat, haloMargin: CGFloat, inContainer: Bool = false) -> ArcLayout? {
+        guard bgStyle == .none || inContainer else { return nil }
+        let arc = bgStyle == .none ? self.arc : 0
+        let alignment = (bgStyle == .none || bgStyle == .rectangle) ? self.alignment : CaptionAlignment.center
 
-        let fontSize = min(self.fontSize, 60) * scale
+        let fontSize = min(self.fontSize, 120) * scale
         let font = UIFont(name: resolvedFontName, size: fontSize) ?? UIFont.systemFont(ofSize: fontSize)
         let lineHeight = ceil(font.lineHeight)
+        // Lines are stacked one pitch apart (same share of the font size in every font), which is
+        // tighter than a full line box; the box itself stays lineHeight tall.
+        let pitch = linePitch(for: font)
+        // Letter spacing: CoreText adds it after every character, including the last, so the
+        // measured widths below take one spacing back off.
+        let kern = effectiveSpacing * scale
 
         // 1. Wrap into lines (explicit line breaks first, then width wrap),
         //    measuring each line's width without trailing spaces.
@@ -52,7 +63,7 @@ extension TextOverlay {
         var lines: [Line] = []
         let source = text.isEmpty ? " " : text
         for paragraph in source.components(separatedBy: .newlines) {
-            let attributed = NSAttributedString(string: paragraph, attributes: [.font: font])
+            let attributed = NSAttributedString(string: paragraph, attributes: [.font: font, .kern: kern])
             let typesetter = CTTypesetterCreateWithAttributedString(attributed)
             let length = attributed.length
             if length == 0 {
@@ -65,7 +76,7 @@ extension TextOverlay {
                 if count <= 0 { count = 1 }
                 let ctLine = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: count))
                 let width = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil)
-                                    - CTLineGetTrailingWhitespaceWidth(ctLine))
+                                    - CTLineGetTrailingWhitespaceWidth(ctLine)) - kern
                 let s = (paragraph as NSString).substring(with: NSRange(location: start, length: count))
                 lines.append(Line(string: s, ctLine: ctLine, width: width, start: start))
                 start += count
@@ -81,7 +92,7 @@ extension TextOverlay {
             var maxX = -CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
             for (i, line) in lines.enumerated() {
                 guard line.width > 0 else { continue }
-                let baseY = CGFloat(i + 1) * lineHeight          // line box bottom
+                let baseY = lineHeight + CGFloat(i) * pitch          // line box bottom
                 // Justification: shorter lines sit against the left or right edge of the widest
                 // line (center = no shift). Only visible when the caption has more than one line.
                 let spare = widest - line.width
@@ -96,7 +107,7 @@ extension TextOverlay {
                         : CGFloat(CTLineGetOffsetForStringIndex(line.ctLine, nextIndex, nil))
                     utf16Index = nextIndex
                     if String(ch).trimmingCharacters(in: .whitespaces).isEmpty { continue }
-                    let width = max(endOff - startOff, 0)
+                    let width = max(endOff - startOff - kern, 0)
                     let x = startOff + width / 2 - line.width / 2 + shift
                     glyphs.append(ArcGlyph(character: String(ch), point: CGPoint(x: x, y: baseY), angle: 0))
                     minX = min(minX, x - width / 2); maxX = max(maxX, x + width / 2)
@@ -138,7 +149,7 @@ extension TextOverlay {
             if delta > worstDelta { worstDelta = delta }
         }
         if worstDelta > 0 {
-            let allowed = (1 - minGapFraction) * lineHeight
+            let allowed = (1 - minGapFraction) * pitch
             var guardCount = 0
             while guardCount < 200 {
                 let closing = worstDelta / sweep * (1 - cos(sweep / 2))
@@ -165,7 +176,7 @@ extension TextOverlay {
             let radius = rMid - sigma * midOffset
             // Center chosen so this line's bottom, at its middle, sits i
             // line heights below line 0's.
-            let centerY = baselineY0 + CGFloat(i - firstIndex) * lineHeight + sigma * radius
+            let centerY = baselineY0 + CGFloat(i - firstIndex) * pitch + sigma * radius
 
             // Per-character offsets along the line (kerning included).
             var offsets: [(String, CGFloat, CGFloat)] = []   // (char, start, width)
@@ -177,7 +188,7 @@ extension TextOverlay {
                 let endOff: CGFloat = (k == chars.count - 1)
                     ? CGFloat(CTLineGetTypographicBounds(line.ctLine, nil, nil, nil))
                     : CGFloat(CTLineGetOffsetForStringIndex(line.ctLine, nextIndex, nil))
-                offsets.append((String(ch), startOff, max(endOff - startOff, 0)))
+                offsets.append((String(ch), startOff, max(endOff - startOff - kern, 0)))
                 utf16Index = nextIndex
             }
 
@@ -227,19 +238,19 @@ extension TextOverlay {
 
     /// Halo offset unit at a given scale (see TextOverlayBubbleView).
     func haloUnit(scale: CGFloat) -> CGFloat {
-        min(fontSize, 60) * scale / 22 * Self.haloThickness
+        min(fontSize, 120) * scale / 22 * Self.haloThickness
     }
 
     /// Extra room on each side of a containerless caption so slanted / script
     /// display fonts (Bangers, Caveat...), whose letters reach past their
     /// advance width, aren't clipped at the edge of the caption's image.
     func glyphOverhang(scale: CGFloat) -> CGFloat {
-        min(fontSize, 60) * scale * 0.2
+        min(fontSize, 120) * scale * 0.2
     }
 
     /// Room the halo needs on each side of an arced caption.
     func arcHaloMargin(scale: CGFloat) -> CGFloat {
-        (haloEnabled ? haloUnit(scale: scale) * 0.9 : 0) + 2 * scale + glyphOverhang(scale: scale)
+        ((haloEnabled && bgStyle == .none) ? haloUnit(scale: scale) * 0.9 : 0) + 2 * scale + glyphOverhang(scale: scale)
     }
 }
 
@@ -271,7 +282,7 @@ struct ArcTextView: View {
 
     var body: some View {
         let font = Font(layout.font)
-        let halo = overlay.haloEnabled
+        let halo = overlay.haloEnabled && overlay.bgStyle == .none   // never in a container
         let haloColor = overlay.haloColor
         let haloWhite = overlay.haloIsWhite
         let textColor = overlay.textColor

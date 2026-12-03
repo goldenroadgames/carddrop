@@ -49,7 +49,7 @@ struct EmojiWandLayer: View {
                 }
                 if movingSelected {
                     // A single emoji is held inside the safe zone while moving.
-                    wand.moveOffset = selectedGroup.map { $0.clampedMove(value.translation, canvas: canvasSize) } ?? value.translation
+                    wand.moveOffset = selectedGroup.map { $0.clampedMove(value.translation, canvas: canvasSize, classicBorder: draft.border == .whiteBorder) } ?? value.translation
                 }
             }
             .onEnded { value in
@@ -77,7 +77,7 @@ struct EmojiWandLayer: View {
             guard !isTap, let id = wand.selectedID,
                   let i = draft.emojiGroups.firstIndex(where: { $0.id == id }) else { return }
             var group = draft.emojiGroups[i]
-            let t = group.clampedMove(value.translation, canvas: canvasSize)
+            let t = group.clampedMove(value.translation, canvas: canvasSize, classicBorder: draft.border == .whiteBorder)
             group.center.x = min(1, max(0, group.center.x + t.width / canvasSize.width))
             group.center.y = min(1, max(0, group.center.y + t.height / canvasSize.height))
             draft.emojiGroups[i] = group
@@ -99,7 +99,7 @@ struct EmojiWandLayer: View {
                 var single = EmojiGroup.single(emoji: EmojiCatalog.resolve(wand.emoji), at: value.location,
                                                canvas: canvasSize, size: wand.singleSize)
                 // Placed where tapped, but nudged in if it would cross the safe zone.
-                let nudge = single.clampedMove(.zero, canvas: canvasSize)
+                let nudge = single.clampedMove(.zero, canvas: canvasSize, classicBorder: draft.border == .whiteBorder)
                 single.center.x += nudge.width / canvasSize.width
                 single.center.y += nudge.height / canvasSize.height
                 draft.emojiGroups.append(single)
@@ -132,7 +132,7 @@ struct EmojiWandLayer: View {
                 if let id = wand.selectedID {
                     // A single emoji stops growing at the safe zone.
                     let g = draft.emojiGroups.first { $0.id == id }
-                    wand.liveScale = g.map { $0.clampedStretch(value, canvas: canvasSize) } ?? value
+                    wand.liveScale = g.map { $0.clampedStretch(value, canvas: canvasSize, classicBorder: draft.border == .whiteBorder) } ?? value
                 }
             }
             .onEnded { value in
@@ -141,7 +141,7 @@ struct EmojiWandLayer: View {
                       let i = draft.emojiGroups.firstIndex(where: { $0.id == id }) else { return }
                 var group = draft.emojiGroups[i]
                 let range = EmojiWandConfig.groupScaleRange
-                group.scale = min(range.upperBound, max(range.lowerBound, group.scale * group.clampedStretch(value, canvas: canvasSize)))
+                group.scale = min(range.upperBound, max(range.lowerBound, group.scale * group.clampedStretch(value, canvas: canvasSize, classicBorder: draft.border == .whiteBorder)))
                 draft.emojiGroups[i] = group
             }
     }

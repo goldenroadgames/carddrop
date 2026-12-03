@@ -630,6 +630,7 @@ private struct GreetingsBadgeRenderKey: Equatable {
 struct GreetingsCaptionItemView: View {
     @Binding var overlay: GreetingsOverlay
     let canvasSize: CGSize
+    var classicBorder: Bool = false    // Classic border: card-edge clearance is the shared safe-zone share of the photo (PostcardDraft.classicSafeZoneFraction)
     let isSelected: Bool
     var onMovingChanged: (Bool) -> Void = { _ in }
     let onSelect: () -> Void
@@ -664,7 +665,7 @@ struct GreetingsCaptionItemView: View {
     }
 
     private var usableLayers: GreetingsBadgeRenderer.Layers? {
-        guard let l = layers, l.key == GreetingsBadgeRenderer.layersKey(overlay: overlay, isLandscape: isLandscape) else { return nil }
+        guard let l = layers, l.key == GreetingsBadgeRenderer.layersKey(overlay: overlay, isLandscape: isLandscape, classicBorder: classicBorder) else { return nil }
         return l
     }
 
@@ -680,7 +681,7 @@ struct GreetingsCaptionItemView: View {
     private var rotationRad: CGFloat { CGFloat(overlay.fixedPosition.rotationDegrees(isLandscape: isLandscape)) * .pi / 180 }
     private var baseCenter: CGPoint {
         let size = usableLayers?.size ?? (renderedKey == currentKey ? renderedSize : fallbackSize)
-        return overlay.fixedPosition.center(badgeSize: size, canvasSize: canvasPx)
+        return overlay.fixedPosition.center(badgeSize: size, canvasSize: canvasPx, classicBorder: classicBorder)
     }
     private var groupOffsetNow: CGSize { liveGroup ?? overlay.groupOffset }
 
@@ -732,7 +733,7 @@ struct GreetingsCaptionItemView: View {
             let x = base.x + dx * c - dy * s, y = base.y + dx * s + dy * c
             minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
         }
-        let inset = GreetingsBadgeRenderer.cardEdgeClearance
+        let inset = GreetingsBadgeRenderer.edgeClearance(isLandscape: isLandscape, classicBorder: classicBorder)
         func limit(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat { lo <= hi ? min(max(v, lo), hi) : 0 }
         return CGSize(width: limit(offset.width, inset - minX, canvasPx.width - inset - maxX),
                       height: limit(offset.height, inset - minY, canvasPx.height - inset - maxY))
@@ -745,7 +746,7 @@ struct GreetingsCaptionItemView: View {
         guard let b = l.scriptBounds else { return o }
         let c = cos(rotationRad), s = sin(rotationRad)
         let center = CGPoint(x: baseCenter.x + groupOffsetNow.width, y: baseCenter.y + groupOffsetNow.height)
-        let inset = GreetingsBadgeRenderer.cardEdgeClearance
+        let inset = GreetingsBadgeRenderer.edgeClearance(isLandscape: isLandscape, classicBorder: classicBorder)
         for _ in 0..<4 {
             let r = b.offsetBy(dx: o.width, dy: o.height)
             var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
@@ -816,7 +817,7 @@ struct GreetingsCaptionItemView: View {
     // Only used as a placeholder to solve initial placement for the very
     // first frame, before the real bitmap (and its exact size) is ready.
     private var fallbackSize: CGSize {
-        return overlay.estimatedBannerSize(isLandscape: isLandscape)
+        return overlay.estimatedBannerSize(isLandscape: isLandscape, classicBorder: classicBorder)
     }
 
     var body: some View {
@@ -825,7 +826,7 @@ struct GreetingsCaptionItemView: View {
         // clearance from the card's left/right edges is guaranteed by the
         // rotated-bounding-box math in GreetingsFixedPosition.center(...),
         // not by artificially widening the badge itself.
-        let baseC = overlay.fixedPosition.center(badgeSize: printSize, canvasSize: CGSize(width: referenceWidth, height: referenceWidth * canvasSize.height / canvasSize.width))
+        let baseC = overlay.fixedPosition.center(badgeSize: printSize, canvasSize: CGSize(width: referenceWidth, height: referenceWidth * canvasSize.height / canvasSize.width), classicBorder: classicBorder)
         let center = CGPoint(x: baseC.x + groupOffsetNow.width, y: baseC.y + groupOffsetNow.height)
         let rotationDeg = overlay.fixedPosition.rotationDegrees(isLandscape: isLandscape)
 
@@ -883,20 +884,20 @@ struct GreetingsCaptionItemView: View {
         badgeLayer
         .onChange(of: dragTarget != nil) { _, moving in onMovingChanged(moving) }
         .task(id: currentKey) {
-            guard let result = GreetingsBadgeRenderer.render(overlay: overlay, isLandscape: isLandscape, scale: GreetingsBadgeRenderer.editorScale) else { return }
+            guard let result = GreetingsBadgeRenderer.render(overlay: overlay, isLandscape: isLandscape, scale: GreetingsBadgeRenderer.editorScale, classicBorder: classicBorder) else { return }
             renderedImage = result.image
             renderedSize = result.size
             renderedKey = currentKey
             if dragTarget == nil { liveOffsets = nil }
         }
-        .task(id: GreetingsBadgeRenderer.layersKey(overlay: overlay, isLandscape: isLandscape) + (isSelected ? "|sel" : "")) {
+        .task(id: GreetingsBadgeRenderer.layersKey(overlay: overlay, isLandscape: isLandscape, classicBorder: classicBorder) + (isSelected ? "|sel" : "")) {
             // The per-element layers are only needed to drag, i.e. while this
             // banner is selected; wait a beat so slider/typing changes don't
             // re-render them on every tick.
             guard isSelected else { return }
             try? await Task.sleep(nanoseconds: 150_000_000)
             guard !Task.isCancelled else { return }
-            layers = GreetingsBadgeRenderer.renderLayers(overlay: overlay, isLandscape: isLandscape, scale: GreetingsBadgeRenderer.editorScale)
+            layers = GreetingsBadgeRenderer.renderLayers(overlay: overlay, isLandscape: isLandscape, scale: GreetingsBadgeRenderer.editorScale, classicBorder: classicBorder)
         }
         // When the editor closes (Save, Close, or tapping away): if the words were stretched
         // past the allowed area, move the badge back inside.
@@ -982,6 +983,7 @@ struct GreetingsColorSwatch: View {
 
 struct GreetingsCaptionEditPanel: View {
     @Binding var overlay: GreetingsOverlay
+    var classicBorder: Bool = false
     // Card orientation — needed to show an old banner's script size on its slider.
     var isLandscape: Bool = false
     // "Put subject in front" — whether a cutout already exists (button reads
@@ -1190,7 +1192,7 @@ struct GreetingsCaptionEditPanel: View {
                 Text("Intro").font(.caption).foregroundColor(.secondary)
                 Slider(
                     value: Binding(
-                        get: { Double(overlay.scriptSliderPt(isLandscape: isLandscape)) },
+                        get: { Double(overlay.scriptSliderPt(isLandscape: isLandscape, classicBorder: classicBorder)) },
                         set: { overlay.scriptSizePt = CGFloat($0) }
                     ),
                     in: Double(GreetingsSizing.scriptMinPt)...Double(GreetingsSizing.scriptMaxPt)
@@ -1198,10 +1200,10 @@ struct GreetingsCaptionEditPanel: View {
                 Text("Banner").font(.caption).foregroundColor(.secondary)
                 Slider(
                     value: Binding(
-                        get: { min(Double(overlay.bigWordSliderInches), Double(overlay.bigWordFitMaxInches(isLandscape: isLandscape))) },
+                        get: { min(Double(overlay.bigWordSliderInches), Double(overlay.bigWordFitMaxInches(isLandscape: isLandscape, classicBorder: classicBorder))) },
                         set: { overlay.bigWordHeightInches = CGFloat($0) }
                     ),
-                    in: Double(GreetingsSizing.bigMinInches)...max(Double(GreetingsSizing.bigMinInches), Double(overlay.bigWordFitMaxInches(isLandscape: isLandscape)))
+                    in: Double(GreetingsSizing.bigMinInches)...max(Double(GreetingsSizing.bigMinInches), Double(overlay.bigWordFitMaxInches(isLandscape: isLandscape, classicBorder: classicBorder)))
                 )
             }
 

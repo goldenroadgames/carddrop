@@ -25,15 +25,18 @@ struct QROverlay: Identifiable {
     // converting through printCanvasSize/canvasSize's ratio lands it in
     // whatever canvasSize's own point space is (editor or print), same
     // approach as TextOverlayItemView's safeInset.
-    private static func insetPoints(canvasSize: CGSize, printCanvasSize: CGSize) -> CGFloat {
+    // With a Classic border the inset is the shared safe-zone share of the photo (PostcardDraft.classicSafeZoneFraction)'s width instead (the border already
+    // clears the card edge).
+    private static func insetPoints(canvasSize: CGSize, printCanvasSize: CGSize, classicBorder: Bool = false) -> CGFloat {
+        if classicBorder { return PostcardDraft.classicSafeZoneFraction * canvasSize.width }
         guard printCanvasSize.width > 0 else { return 8 }
         return (0.5 * 300) * (canvasSize.width / printCanvasSize.width)
     }
 
     /// Snaps normalizedPosition to the nearest corner given the canvas size, inset 1/4" from each edge.
-    mutating func snapToNearestCorner(canvasSize: CGSize, printCanvasSize: CGSize) {
+    mutating func snapToNearestCorner(canvasSize: CGSize, printCanvasSize: CGSize, classicBorder: Bool = false) {
         let size = QROverlay.fixedNormalizedSize * min(canvasSize.width, canvasSize.height)
-        let pad = Self.insetPoints(canvasSize: canvasSize, printCanvasSize: printCanvasSize)
+        let pad = Self.insetPoints(canvasSize: canvasSize, printCanvasSize: printCanvasSize, classicBorder: classicBorder)
         let halfSize = size / 2
         let margin = (halfSize + pad) / canvasSize.width
         let marginV = (halfSize + pad) / canvasSize.height
@@ -52,17 +55,17 @@ struct QROverlay: Identifiable {
     }
 
     /// Flips horizontal between left and right corners, preserving top/bottom.
-    mutating func flipHorizontal(canvasSize: CGSize, printCanvasSize: CGSize) {
+    mutating func flipHorizontal(canvasSize: CGSize, printCanvasSize: CGSize, classicBorder: Bool = false) {
         let size = QROverlay.fixedNormalizedSize * min(canvasSize.width, canvasSize.height)
-        let pad = Self.insetPoints(canvasSize: canvasSize, printCanvasSize: printCanvasSize)
+        let pad = Self.insetPoints(canvasSize: canvasSize, printCanvasSize: printCanvasSize, classicBorder: classicBorder)
         let margin = (size / 2 + pad) / canvasSize.width
         normalizedPosition.x = normalizedPosition.x < 0.5 ? 1 - margin : margin
     }
 
     /// Flips vertical between top and bottom corners, preserving left/right.
-    mutating func flipVertical(canvasSize: CGSize, printCanvasSize: CGSize) {
+    mutating func flipVertical(canvasSize: CGSize, printCanvasSize: CGSize, classicBorder: Bool = false) {
         let size = QROverlay.fixedNormalizedSize * min(canvasSize.width, canvasSize.height)
-        let pad = Self.insetPoints(canvasSize: canvasSize, printCanvasSize: printCanvasSize)
+        let pad = Self.insetPoints(canvasSize: canvasSize, printCanvasSize: printCanvasSize, classicBorder: classicBorder)
         let marginV = (size / 2 + pad) / canvasSize.height
         normalizedPosition.y = normalizedPosition.y < 0.5 ? 1 - marginV : marginV
     }
@@ -147,6 +150,9 @@ struct TextOverlay: Identifiable {
     // the text re-fits it. The Width slider clears this, so a width the user
     // set by hand is left alone.
     var widthAutoFit: Bool = false
+    // True once the user has moved the Width slider (never set by code). A caption
+    // not set by hand grows toward the max width as letters are added, then wraps.
+    var widthSetByHand: Bool = false
     // Halo behind the text glyphs — on by default, but only drawn (and only
     // offered in the edit panel) when the style is Float (.none); with a
     // container it adds nothing. Its color isn't chosen: see haloColor.
@@ -192,25 +198,29 @@ struct TextOverlay: Identifiable {
     var haloColor: Color { haloIsWhite ? .white : .black }
 
     static let availableFonts: [(name: String, displayName: String)] = [
-        ("Georgia",              "Georgia"),
-        ("HelveticaNeue",        "Helvetica"),
+        // Fonts bundled in the app are registered at launch. Mostly single-weight,
+        // so Bold / Italic have little or no effect on them (see resolvedFontName).
+        // The first entry is the default for new captions.
+        ("ComicNeue-Bold",       "Comic Neue"),
         ("AmericanTypewriter",   "Typewriter"),
-        // Fonts bundled in the app (registered at launch). Mostly
-        // single-weight, so Bold / Italic have little or no effect on them
-        // (see resolvedFontName).
-        ("LobsterTwo",           "Lobster"),
+        ("HelveticaNeue",        "Helvetica"),
         ("DancingScript-Regular", "Dancing"),
-        ("BowlbyOneSC-Regular",  "Bowlby"),
+        ("Georgia",              "Georgia"),
         ("Caveat-SemiBold",      "Caveat"),
         ("SpecialElite-Regular", "Elite"),
-        ("Futura-Medium",        "Futura"),
-        ("Bangers-Regular",      "Bangers"),
+        // The bold ones
+        ("BowlbyOneSC-Regular",  "Bowlby"),
+        ("Caprasimo-Regular",    "Caprasimo"),
+        ("LibreFranklin-Black",  "Franklin"),
     ]
 
     var rotation: Double = 0            // degrees
     // Text arc, containerless captions only: -100...100, 0 = straight,
     // positive bows up, negative curves down (see ArcTextView.swift).
     var arc: Double = 0
+    /// Letter spacing (tracking), every caption style: 0...30 in font-size units, 0 = normal.
+    var spacing: Double = 0
+    var effectiveSpacing: CGFloat { CGFloat(spacing) }
     var isBold:   Bool   = false
     var isItalic: Bool   = false
     /// Justification of a containerless straight caption (left / center / right). Captions with a
@@ -240,7 +250,8 @@ struct TextOverlay: Identifiable {
             if italic         { return "LobsterTwo-Italic" }
         case "DancingScript-Regular":
             if bold           { return "DancingScript-Bold" }
-        case "Caveat-SemiBold", "SpecialElite-Regular", "BowlbyOneSC-Regular", "Bangers-Regular":
+        case "Caveat-SemiBold", "SpecialElite-Regular", "BowlbyOneSC-Regular", "Bangers-Regular",
+             "Caprasimo-Regular", "LibreFranklin-Black", "BalooBhaijaan2-ExtraBold", "ComicNeue-Bold":
             break   // single weight: nothing to switch to
         default:
             return TextOverlay.resolvedFontName(base: "HelveticaNeue", bold: bold, italic: italic)
@@ -266,27 +277,99 @@ struct TextOverlay: Identifiable {
         }
     }
 
+    /// Default distance between lines (hard returns and wrapped lines) as a share of the font
+    /// size, the same for every font. Fonts' built-in line heights run 1.0-1.5 em and look too
+    /// loose. Each caption stores its own value (the Lines slider), range `lineSpacingRange`.
+    static let defaultLineSpacing: Double = 0.85
+    static let lineSpacingRange: ClosedRange<Double> = 0.6...1.4
+    /// Line spacing of this caption: lines are this share of the font size apart.
+    var lineSpacing: Double = TextOverlay.defaultLineSpacing
+
+    /// Line-to-line distance for `font` at this caption's line spacing.
+    func linePitch(for font: UIFont) -> CGFloat {
+        font.pointSize * CGFloat(lineSpacing)
+    }
+
+    /// Extra spacing between lines (negative = tighter than the font's own) that brings SwiftUI
+    /// Text and the height measurements to that same pitch.
+    func lineSpacingDelta(for font: UIFont) -> CGFloat {
+        linePitch(for: font) - font.lineHeight
+    }
+
+    /// `rawHeight` (a boundingRect height at the font's own line height) adjusted to this pitch.
+    func tightenedHeight(_ rawHeight: CGFloat, font: UIFont) -> CGFloat {
+        let lines = max(1, (rawHeight / font.lineHeight).rounded())
+        return rawHeight + (lines - 1) * lineSpacingDelta(for: font)
+    }
+
     // Wrapped text height at boxWidth (already-scaled units).
     func measuredTextHeight(boxWidth: CGFloat, scale: CGFloat) -> CGFloat {
-        let size = min(fontSize, 60) * scale
+        let size = min(fontSize, 120) * scale
         let font = UIFont(name: resolvedFontName, size: size) ?? UIFont.systemFont(ofSize: size)
+        // Containers lay their text out with arcLayout, so measure the very same layout.
+        if bgStyle != .none, let layout = arcLayout(boxWidth: boxWidth, scale: scale, haloMargin: 0, inContainer: true) {
+            return ceil(layout.size.height)
+        }
         let bounding = ((text.isEmpty ? " " : text) as NSString).boundingRect(
             with: CGSize(width: boxWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font],
+            attributes: [.font: font, .kern: effectiveSpacing * scale],
             context: nil
         )
-        return ceil(bounding.height)
+        return ceil(tightenedHeight(bounding.height, font: font))
     }
 
     // The extra padding above, in the same (already scaled) units as
     // boxWidth. Text height is measured, matching how containerSize does it.
     func bubbleExtraPadding(boxWidth: CGFloat, scale: CGFloat) -> CGSize {
         let k = Self.bubbleExtraFactors(for: bgStyle)
+        if bgStyle == .box {
+            // Pill: the round ends cut into the corners of a multi-line block, so the taller the
+            // text, the more side room it needs (the circle's inset at the text's corner).
+            let h = measuredTextHeight(boxWidth: boxWidth, scale: scale)
+            let r = (h + 24 * scale) / 2
+            let inset = r - sqrt(max(0, r * r - (h / 2) * (h / 2)))
+            return CGSize(width: max(0, inset + 10 * scale - 24 * scale), height: 0)
+        }
         guard k.h > 0 || k.v > 0 else { return .zero }
-        return CGSize(width: k.h * boxWidth,
-                      height: k.v * measuredTextHeight(boxWidth: boxWidth, scale: scale))
+        let textHeight = measuredTextHeight(boxWidth: boxWidth, scale: scale)
+        var extraW = k.h * boxWidth
+        if bgStyle == .thought, textHeight > 0 {
+            // The cloud's outline dips at the top and bottom (two overlapping ellipses), and the
+            // cloud is scaled by the bubble's WIDTH, so only extra width keeps the text block
+            // inside it. Widen until the whole block (top, bottom and sides) fits with clearance.
+            let need = Self.thoughtBubbleWidthNeeded(textWidth: boxWidth, textHeight: textHeight,
+                                                     clearance: Self.thoughtClearanceEm * min(fontSize, 120) * scale)
+            extraW = max(extraW, (need - boxWidth) / 2 - 4 * scale)   // 4 = the fixed side pad (2 + cloud 2) per side
+        }
+        return CGSize(width: extraW, height: k.v * textHeight)
     }
+
+    /// Empty space kept between the text block and the cloud outline on every side, in em
+    /// (a share of the font size), so letters never crowd the dips at the top and bottom.
+    static let thoughtClearanceEm: CGFloat = 0.18
+
+    // Widest centered text block (in the cloud's 605x380 design units) that fits inside the
+    // cloud's outline, by the block's width/height ratio. Measured by fitting a rectangle inside
+    // the two traced ellipses (including the cloud's -8 degree tilt).
+    private static let thoughtFitTable: [(aspect: CGFloat, width: CGFloat)] = [
+        (0.4, 118.5), (0.6, 166.3), (0.8, 205.7), (1, 246.8), (1.25, 308.2), (1.6, 386.6), (2, 438.7), (2.5, 473.9), (3, 496.8), (4, 523.5), (5, 537.5), (6, 545.8), (8, 554.5), (10, 558.8),
+    ]
+
+    /// Bubble width at which a `textWidth` x `textHeight` block, plus `clearance` on every side,
+    /// fits inside the thought cloud.
+    static func thoughtBubbleWidthNeeded(textWidth: CGFloat, textHeight: CGFloat, clearance: CGFloat) -> CGFloat {
+        let tw = textWidth, th = textHeight + 2 * clearance
+        let a = min(max(tw / th, thoughtFitTable[0].aspect), thoughtFitTable[thoughtFitTable.count - 1].aspect)
+        var fit = thoughtFitTable[thoughtFitTable.count - 1].width
+        for i in 1..<thoughtFitTable.count where a <= thoughtFitTable[i].aspect {
+            let lo = thoughtFitTable[i - 1], hi = thoughtFitTable[i]
+            fit = lo.width + (hi.width - lo.width) * (a - lo.aspect) / (hi.aspect - lo.aspect)
+            break
+        }
+        return tw * cloudDesignWidth / fit
+    }
+    private static let cloudDesignWidth: CGFloat = 605
 
     // Space reserved on the tail side. The traced speech-bubble art stretches
     // over the WHOLE rect, and its tail is ~19% of the art's height (the oval
@@ -333,10 +416,10 @@ struct TextOverlay: Identifiable {
 
     mutating func autoFitWidth() {
         guard !text.isEmpty, canvasWidth > 0 else { return }
-        let size = min(fontSize, 60)
+        let size = min(fontSize, 120)
         let font = UIFont(name: resolvedFontName, size: size) ?? UIFont.systemFont(ofSize: size)
         let widest = text.components(separatedBy: .newlines)
-            .map { ($0 as NSString).size(withAttributes: [.font: font]).width }
+            .map { ($0 as NSString).size(withAttributes: [.font: font, .kern: effectiveSpacing]).width }
             .max() ?? 0
         let pad: CGFloat
         switch bgStyle {
@@ -349,7 +432,22 @@ struct TextOverlay: Identifiable {
         // Whole bubble (text + fixed pad + proportional extra) stays within 0.66.
         let maxText = (0.66 * canvasWidth - 2 * pad) / (1 + 2 * Self.bubbleExtraFactors(for: bgStyle).h)
         let minText = min(0.92, 80 / canvasWidth) * canvasWidth
-        normalizedWidth = max(minText, min(fitted, maxText)) / canvasWidth
+        var textWidth = max(minText, min(fitted, maxText))
+        if bgStyle == .thought {
+            // The cloud is widened well beyond the text (see bubbleExtraPadding), so the 3% above
+            // is far too small. Find the widest text block whose finished cloud still fits in 0.66.
+            let limit = 0.66 * canvasWidth
+            func cloudWidth(_ w: CGFloat) -> CGFloat { w + 2 * (4 + bubbleExtraPadding(boxWidth: w, scale: 1).width) }
+            if cloudWidth(textWidth) > limit {
+                var lo = minText, hi = textWidth
+                for _ in 0..<14 {
+                    let mid = (lo + hi) / 2
+                    if cloudWidth(mid) <= limit { lo = mid } else { hi = mid }
+                }
+                textWidth = lo
+            }
+        }
+        normalizedWidth = textWidth / canvasWidth
     }
 
     // Narrowest normalizedWidth at which the longest line fits on one line
@@ -358,10 +456,10 @@ struct TextOverlay: Identifiable {
     // empty space. nil for blank text or legacy overlays with no canvasWidth.
     func fittedWidthFraction() -> CGFloat? {
         guard !text.isEmpty, canvasWidth > 0 else { return nil }
-        let size = min(fontSize, 60)
+        let size = min(fontSize, 120)
         let font = UIFont(name: resolvedFontName, size: size) ?? UIFont.systemFont(ofSize: size)
         let widest = text.components(separatedBy: .newlines)
-            .map { ($0 as NSString).size(withAttributes: [.font: font]).width }
+            .map { ($0 as NSString).size(withAttributes: [.font: font, .kern: effectiveSpacing]).width }
             .max() ?? 0
         return (ceil(widest) + 2 + size * Self.fitOverhangFraction) / canvasWidth
     }
@@ -371,8 +469,8 @@ struct TextOverlay: Identifiable {
         text               = ""
         normalizedPosition = position
         normalizedWidth    = 0.5
-        fontName           = "Georgia"
-        fontSize           = 28
+        fontName           = "ComicNeue-Bold"
+        fontSize           = 54   // 25% up the 32...120 Size slider
         self.canvasWidth   = canvasWidth
         textColor          = .black
         bgStyle            = .box
@@ -467,7 +565,7 @@ struct TextOverlayBubbleView: View {
     // well past 100-150pt once `scale` — the editor-to-print multiplier,
     // often 6-9x — is applied), which read as wrapping just silently
     // stopping above some threshold.
-    private var scaledFontSize: CGFloat { min(overlay.fontSize, 60) * scale }
+    private var scaledFontSize: CGFloat { min(overlay.fontSize, 120) * scale }
 
     // SwiftUI's Font.custom(name:size:) doesn't reliably size custom fonts
     // when rendered through ImageRenderer (the print bake) — it comes out a
@@ -501,8 +599,9 @@ struct TextOverlayBubbleView: View {
     private var basePadH: CGFloat {
         switch overlay.bgStyle {
         case .thought:       return 2 * scale
-        case .box:           return 18 * scale   // pill: extra side room for its round ends
-        case .speech, .rectangle:  return 12 * scale
+        case .box:           return 24 * scale   // pill: extra side room for its round ends
+        case .speech:        return 15 * scale   // a touch more side room so letters clear the oval's curve
+        case .rectangle:     return 12 * scale
         case .none:          return 5 * scale + overlay.glyphOverhang(scale: scale)
         }
     }
@@ -542,8 +641,7 @@ struct TextOverlayBubbleView: View {
                          unit: scaledFontSize / 22 * TextOverlay.haloThickness,
                          content: textView)
             }
-            textView
-                .foregroundColor(overlay.textColor)
+            containerText
         }
         .padding(.horizontal, basePadH + cloudExtraHPadding + extraPad.width)
         .padding(.top,    basePadV + cloudExtraVPadding + extraPad.height + topPad)
@@ -559,14 +657,32 @@ struct TextOverlayBubbleView: View {
     // outer .frame wrapping padding+background proposes a narrower width
     // down to Text than this does for the mathematically "same"
     // normalizedWidth, causing an earlier/different wrap point.
-    // Only containerless captions can be justified; with a container the text stays centered.
+    // Only containerless and rectangle captions can be justified; with a container the text stays centered.
     private var effectiveAlignment: CaptionAlignment {
-        overlay.bgStyle == .none ? overlay.alignment : .center
+        (overlay.bgStyle == .none || overlay.bgStyle == .rectangle) ? overlay.alignment : .center
+    }
+
+    // Captions with a container draw their text with the same layout as containerless ones
+    // (arcLayout, flat and centered), so Lines and Spacing behave identically. Plain Text is only
+    // the fallback for an empty caption.
+    @ViewBuilder
+    private var containerText: some View {
+        if overlay.bgStyle != .none,
+           let layout = overlay.arcLayout(boxWidth: boxWidth, scale: scale, haloMargin: 0, inContainer: true) {
+            ArcTextView(overlay: overlay, layout: layout, scale: scale)
+                .frame(width: boxWidth)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            textView
+                .foregroundColor(overlay.textColor)
+        }
     }
 
     private var textView: some View {
         Text(overlay.text.isEmpty ? " " : overlay.text)
             .font(textFont)
+            .tracking(overlay.effectiveSpacing * scale)
+            .lineSpacing(UIFont(name: overlay.resolvedFontName, size: scaledFontSize).map { overlay.lineSpacingDelta(for: $0) } ?? 0)
             .multilineTextAlignment(effectiveAlignment.textAlignment)
             .frame(width: boxWidth, alignment: effectiveAlignment.frameAlignment)
             // Keeps width authoritative (wrapping still happens at

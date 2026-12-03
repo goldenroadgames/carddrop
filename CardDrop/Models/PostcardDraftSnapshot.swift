@@ -87,7 +87,10 @@ struct TextOverlaySnapshot: Codable {
     var haloChoiceRaw: String?     // Optional for backward-compatible decode
     var borderUsesFontColor: Bool? // Optional for backward-compatible decode
     var widthAutoFit: Bool?        // Optional for backward-compatible decode
+    var widthSetByHand: Bool?      // Optional for backward-compatible decode (nil = not set by hand)
     var arc: Double?               // Optional for backward-compatible decode
+    var spacing: Double?           // Optional for backward-compatible decode (nil = 0)
+    var lineSpacing: Double?       // Optional for backward-compatible decode (nil = default)
     var alignmentRaw: String?      // Optional for backward-compatible decode (nil = center)
 
     init(_ overlay: TextOverlay) {
@@ -110,7 +113,10 @@ struct TextOverlaySnapshot: Codable {
         haloChoiceRaw = overlay.haloChoice.rawValue
         borderUsesFontColor = overlay.borderUsesFontColor
         widthAutoFit  = overlay.widthAutoFit
+        widthSetByHand = overlay.widthSetByHand
         arc           = overlay.arc
+        spacing       = overlay.spacing
+        lineSpacing   = overlay.lineSpacing
         alignmentRaw  = overlay.alignment.rawValue
 
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
@@ -143,7 +149,10 @@ struct TextOverlaySnapshot: Codable {
         o.haloEnabled      = haloEnabled ?? (haloColorRaw.map { $0 != "transparent" } ?? false)
         o.haloChoice       = haloChoiceRaw.flatMap { TextOverlay.HaloChoice(rawValue: $0) } ?? .auto
         o.widthAutoFit     = widthAutoFit ?? false
+        o.widthSetByHand   = widthSetByHand ?? false
         o.arc              = arc ?? 0
+        o.spacing          = spacing ?? 0
+        o.lineSpacing      = lineSpacing ?? TextOverlay.defaultLineSpacing
         o.alignment        = CaptionAlignment(rawValue: alignmentRaw ?? "") ?? .center
         return o
     }

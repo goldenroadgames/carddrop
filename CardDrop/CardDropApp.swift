@@ -73,8 +73,12 @@ struct CardDropApp: App {
             }
             // A suspension can land while the app is backgrounded (the 3rd complaint),
             // so recheck whenever it comes back to the foreground.
+            // Get Inspired list + first 20 cards' images: fetched at launch, and again when the
+            // app returns to the foreground after 6 hours (the store skips it when fresh).
+            .task { await InspireGalleryStore.shared.loadInitial() }
             .onChange(of: scenePhase) {
                 guard scenePhase == .active else { return }
+                Task { await InspireGalleryStore.shared.loadInitial() }
                 Task { await suspension.recheck(force: true) }
                 // Cards reported while the app was in the background.
                 if let idString = authManager.currentUserID {
@@ -130,7 +134,7 @@ private func clearKeychainOnFreshInstall() {
 // Typical Xcode bundle paths: root of bundle, or inside "fonts" or "Assets/fonts" subfolder.
 
 private func registerCustomFonts() {
-    let names = ["Bangers-Regular", "Creepster-Regular", "DancingScript-VariableFont_wght", "BowlbyOneSC-Regular", "SpecialElite-Regular", "CourierPrime-Regular", "LobsterTwo-Regular", "LobsterTwo-Bold", "LobsterTwo-Italic", "LobsterTwo-BoldItalic"]
+    let names = ["Bangers-Regular", "Creepster-Regular", "DancingScript-VariableFont_wght", "BowlbyOneSC-Regular", "SpecialElite-Regular", "CourierPrime-Regular", "LobsterTwo-Regular", "LobsterTwo-Bold", "LobsterTwo-Italic", "LobsterTwo-BoldItalic", "Caprasimo-Regular", "LibreFranklin-Black", "BalooBhaijaan2-ExtraBold", "ComicNeue-Bold"]
     let subdirs: [String?] = [nil, "fonts", "Assets/fonts"]
     for name in names {
         for subdir in subdirs {

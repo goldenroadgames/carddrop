@@ -57,7 +57,7 @@ struct PostcardBackCanvas: View {
             // Message text — single stepped polygon covering the same area
             // the old three boxes covered (notched around QR1 top-right and
             // the branding band bottom-right).
-            let message = draft.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = MessageLayout.cleaned(draft.message)   // keeps a leading line break
             if !message.isEmpty {
                 MessagePolygonLabel(
                     text: message,
@@ -152,8 +152,10 @@ private struct InkZoneContent: View {
     private let inkColor = Color.black
     private let inkUIColor = UIColor.black
 
-    private let fontSize: CGFloat = 120
-    private let inkLineHeight: CGFloat = 110
+    // Sizes per font (30Nov26): Typewriter text is ~30% wider than Script at the same size, so
+    // Print is sized ~0.77x Script to look the same width ("You got a CardDrop" fits one line).
+    private var fontSize: CGFloat { fontStyle == .print ? 88 : 114 }
+    private var inkLineHeight: CGFloat { fontStyle == .print ? 81 : 105 }
     private let phraseSideMargin: CGFloat = 250
 
     private var sharedFont: UIFont {

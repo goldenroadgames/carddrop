@@ -49,6 +49,7 @@ struct SampleCardCarousel: View {
     var pauseAtStockOneDuration: Double = 2.0   // EXTRA rest time (on top of the normal per-card rest) while stock #1 (index 0) is on top
     var maxTiltDegrees: Double = 6              // each card's own small fixed tilt, for the "messy pile" look — deliberately small: no card ever animates its rotation, this is just a static per-card offset
     var maxPileOffset: CGFloat = 6              // each card's own small fixed x/y offset, same reasoning as maxTiltDegrees
+    var extraClipHeight: CGFloat = 0             // extra room above/below the pile (split evenly) so tilted portrait cards aren't clipped
     var maxCardWidth: CGFloat = .infinity        // the actual device screen width — no single card can render wider than this
 
     // Single synchronized crossfade per cycle — nothing ever snaps
@@ -118,13 +119,16 @@ struct SampleCardCarousel: View {
                     .opacity(frontOpacity)
             }
         }
-        .frame(width: referenceWidth + maxPileOffset * 2 + 24, height: cardHeight + maxPileOffset * 2 + 24)
+        .frame(width: referenceWidth + maxPileOffset * 2 + 24, height: cardHeight + maxPileOffset * 2 + 24 + extraClipHeight)
         // A rotated card's corner can poke past this frame's un-rotated
         // bounds — without clipping, that exposes whatever sits behind the
         // pile (the wordmark mosaic background) right through the gap, the
         // same "ghost edge" bug as the old ring carousel's aspect-ratio
         // mismatch, just a different cause. Always keep this.
-        .clipped()
+        // Clip the sides only. A tilted portrait card is taller than its own frame, so a hard
+        // vertical clip cut its top and bottom corners; the mask reaches 80 pt past the frame
+        // above and below (the opaque landing background hides anything beyond).
+        .mask(Rectangle().padding(.vertical, -80))
         .onAppear { updateSources() }
         .onChange(of: stockImageNames) { _, _ in updateSources() }
         .onChange(of: imageNames) { _, _ in updateSources() }

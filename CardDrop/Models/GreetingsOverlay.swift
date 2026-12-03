@@ -210,7 +210,7 @@ enum GreetingsFixedPosition: String, CaseIterable {
     /// resolution (see CardRenderer), so it's scaled here to whatever
     /// canvasSize is currently in play (small live-preview canvas or the
     /// actual print-resolution canvas at bake time).
-    func center(badgeSize: CGSize, canvasSize: CGSize) -> CGPoint {
+    func center(badgeSize: CGSize, canvasSize: CGSize, classicBorder: Bool = false) -> CGPoint {
         let isLandscape = canvasSize.width >= canvasSize.height
         let referenceWidth: CGFloat = isLandscape ? 2775 : 1875
         let insetScale = canvasSize.width / referenceWidth
@@ -231,7 +231,7 @@ enum GreetingsFixedPosition: String, CaseIterable {
             // at 300dpi print scale (vs. letterEdgeClearance's 0.25in, which
             // only governs the un-rotated .center badge and the letters'
             // inset from their OWN badge edge, not the card edge).
-            let clearance: CGFloat = GreetingsBadgeRenderer.cardEdgeClearance * insetScale
+            let clearance: CGFloat = GreetingsBadgeRenderer.edgeClearance(isLandscape: isLandscape, classicBorder: classicBorder) * insetScale
             let minCx = clearance + halfBBoxW
             let maxCx = canvasSize.width - clearance - halfBBoxW
             // Hug the left side of the valid range (preserves the original
@@ -432,7 +432,7 @@ extension GreetingsOverlay {
     /// Font sizes (print-canvas px) to draw with. `reference: true` gives the
     /// sizes the banner's minimum size is measured from — the defaults, or the
     /// old sizes for a legacy banner — ignoring the sliders.
-    func resolvedFontSizes(isLandscape: Bool, reference: Bool = false) -> (script: CGFloat, bigWord: CGFloat) {
+    func resolvedFontSizes(isLandscape: Bool, reference: Bool = false, classicBorder: Bool = false) -> (script: CGFloat, bigWord: CGFloat) {
         let referenceWidth: CGFloat = isLandscape ? 2775 : 1875
         let baseScriptPx: CGFloat = bannerIsLegacy
             ? GreetingsGeometry.scriptFontSize(for: scriptText, isLandscape: isLandscape, scale: 1.0)
@@ -451,7 +451,7 @@ extension GreetingsOverlay {
         }
         // Edge-fit still wins: a long word shrinks to fit between the card-edge margins.
         let bigWordPx = GreetingsGeometry.bigWordFontSize(
-            forLetterHeight: heightPx, maxBadgeWidth: referenceWidth - 2 * GreetingsBadgeRenderer.cardEdgeClearance,
+            forLetterHeight: heightPx, maxBadgeWidth: referenceWidth - 2 * GreetingsBadgeRenderer.edgeClearance(isLandscape: isLandscape, classicBorder: classicBorder),
             word: word, scriptText: scriptText, fontName: GreetingsGeometry.bigWordFontName, scriptFontSize: scriptPx,
             isLandscape: isLandscape, printScale: 1.0)
         return (scriptPx, bigWordPx)
@@ -459,33 +459,33 @@ extension GreetingsOverlay {
 
     /// Estimated banner size: never smaller than the reference layout, grows
     /// only when the current sizes need more room.
-    func estimatedBannerSize(isLandscape: Bool) -> CGSize {
+    func estimatedBannerSize(isLandscape: Bool, classicBorder: Bool = false) -> CGSize {
         func size(_ f: (script: CGFloat, bigWord: CGFloat)) -> CGSize {
             GreetingsGeometry(
                 word: word, scriptText: scriptText, fontName: GreetingsGeometry.bigWordFontName, bigWordFontSize: f.bigWord,
                 scriptFontSize: f.script, isLandscape: isLandscape, printScale: 1.0,
                 isTilt: fixedPosition.isTilt).estimatedBadgeSize()
         }
-        let a = size(resolvedFontSizes(isLandscape: isLandscape))
-        let r = size(resolvedFontSizes(isLandscape: isLandscape, reference: true))
+        let a = size(resolvedFontSizes(isLandscape: isLandscape, classicBorder: classicBorder))
+        let r = size(resolvedFontSizes(isLandscape: isLandscape, reference: true, classicBorder: classicBorder))
         return CGSize(width: max(a.width, r.width), height: max(a.height, r.height))
     }
 
     /// Values the two sliders show. An untouched old banner's script line is
     /// bigger than the slider range, so it shows at the top end until moved.
-    func scriptSliderPt(isLandscape: Bool) -> CGFloat {
-        let pt = scriptSizePt ?? GreetingsSizing.pt(fromPx: resolvedFontSizes(isLandscape: isLandscape, reference: true).script)
+    func scriptSliderPt(isLandscape: Bool, classicBorder: Bool = false) -> CGFloat {
+        let pt = scriptSizePt ?? GreetingsSizing.pt(fromPx: resolvedFontSizes(isLandscape: isLandscape, reference: true, classicBorder: classicBorder).script)
         return min(max(pt, GreetingsSizing.scriptMinPt), GreetingsSizing.scriptMaxPt)
     }
     /// The largest letter height (inches) the big word can reach before its width hits the
     /// card-edge margins; above this the font stops growing. The Banner slider ends here.
     private static var fitMaxCache: [String: CGFloat] = [:]
-    func bigWordFitMaxInches(isLandscape: Bool) -> CGFloat {
-        let scriptPx = resolvedFontSizes(isLandscape: isLandscape).script
-        let key = "\(word)|\(scriptText)|\(isLandscape)|\(scriptPx)"
+    func bigWordFitMaxInches(isLandscape: Bool, classicBorder: Bool = false) -> CGFloat {
+        let scriptPx = resolvedFontSizes(isLandscape: isLandscape, classicBorder: classicBorder).script
+        let key = "\(word)|\(scriptText)|\(isLandscape)|\(scriptPx)|\(classicBorder)"
         if let cached = Self.fitMaxCache[key] { return cached }
         let referenceWidth: CGFloat = isLandscape ? 2775 : 1875
-        let maxWidth = referenceWidth - 2 * GreetingsBadgeRenderer.cardEdgeClearance
+        let maxWidth = referenceWidth - 2 * GreetingsBadgeRenderer.edgeClearance(isLandscape: isLandscape, classicBorder: classicBorder)
         func fits(_ inches: CGFloat) -> Bool {
             let fontSize = GreetingsGeometry.bigWordFontSize(forLetterHeight: inches * GreetingsSizing.pxPerInch)
             let g = GreetingsGeometry(word: word, scriptText: scriptText, fontName: GreetingsGeometry.bigWordFontName,

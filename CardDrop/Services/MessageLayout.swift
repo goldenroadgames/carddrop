@@ -241,10 +241,21 @@ enum MessageLayout {
         return Result(frame: frame, fits: fits, fill: fill)
     }
 
+    /// The message as it is laid out: trailing spaces and newlines removed, and leading
+    /// spaces and tabs removed, but leading line breaks KEPT, so a hard line feed at the very
+    /// top of the message pushes the text down. A message of only whitespace becomes empty.
+    static func cleaned(_ message: String) -> String {
+        var rest = Substring(message)
+        while let last = rest.last, last.isWhitespace { rest.removeLast() }
+        let lead = rest.prefix(while: { $0.isWhitespace })
+        let breaks = String(lead.filter { $0.isNewline })
+        return breaks + rest.dropFirst(lead.count)
+    }
+
     // Measures a message against BOTH card sizes for one font: it must fit
     // in each, and the fuller of the two sets the displayed percentage.
     static func measure(_ message: String, font: CardbackMessageFont, scale: CGFloat = 1) -> (fits: Bool, fill: CGFloat) {
-        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = cleaned(message)
         guard !text.isEmpty else { return (true, 0) }
         let a = layout(text: text, polygon: .fourBySix(font: font, scale: scale), fontStyle: font)
         let b = layout(text: text,

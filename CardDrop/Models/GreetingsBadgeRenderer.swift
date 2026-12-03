@@ -39,6 +39,13 @@ enum GreetingsBadgeRenderer {
     // GreetingsFixedPosition.center(), which reads this constant).
     static let cardEdgeClearance: CGFloat = 150
 
+    /// The clearance actually used for a card: with a Classic border it is the shared
+    /// safe-zone fraction (PostcardDraft.classicSafeZoneFraction) of the photo's width, the same
+    /// rule captions and emoji use; otherwise the fixed cardEdgeClearance.
+    static func edgeClearance(isLandscape: Bool, classicBorder: Bool) -> CGFloat {
+        classicBorder ? PostcardDraft.classicSafeZoneFraction * (isLandscape ? 2775 : 1875) : cardEdgeClearance
+    }
+
     // The editor's live preview is drawn at this share of the print resolution (the print
     // bake always uses 1). The image keeps its size in print px (points); only its pixel
     // count is lower, which makes each redraw while a slider moves much cheaper.
@@ -54,15 +61,15 @@ enum GreetingsBadgeRenderer {
         let scriptColorOverride: Color?
         let scriptBorderColor: Color
 
-        init(overlay: GreetingsOverlay, isLandscape: Bool) {
+        init(overlay: GreetingsOverlay, isLandscape: Bool, classicBorder: Bool = false) {
             self.overlay = overlay
             self.isLandscape = isLandscape
             preset = GreetingsPreset.resolve(presetID: overlay.presetID, customColor: overlay.customColor, customDrop: overlay.customDrop)
             // Sizes come from the sliders (or the defaults / an old banner's own
             // sizes); a long word still shrinks to fit between the card-edge
             // margins — see GreetingsOverlay.resolvedFontSizes.
-            actualSizes = overlay.resolvedFontSizes(isLandscape: isLandscape)
-            referenceSizes = overlay.resolvedFontSizes(isLandscape: isLandscape, reference: true)
+            actualSizes = overlay.resolvedFontSizes(isLandscape: isLandscape, classicBorder: classicBorder)
+            referenceSizes = overlay.resolvedFontSizes(isLandscape: isLandscape, reference: true, classicBorder: classicBorder)
             // "greetings from" script color — the user's explicit swatch pick,
             // or the current scheme's own default (preset.scriptColor, except
             // dark blue for contrast against the harvest-gold .cream badge)
@@ -153,7 +160,7 @@ enum GreetingsBadgeRenderer {
 
     /// Everything that changes how the elements look or lay out — NOT the
     /// drag offsets. Two overlays with the same key have identical layers.
-    static func layersKey(overlay: GreetingsOverlay, isLandscape: Bool) -> String {
+    static func layersKey(overlay: GreetingsOverlay, isLandscape: Bool, classicBorder: Bool = false) -> String {
         let custom = overlay.presetID == GreetingsPreset.customID
         return [
             overlay.word, overlay.scriptText, overlay.presetID,
@@ -161,17 +168,17 @@ enum GreetingsBadgeRenderer {
             overlay.fixedPosition.rawValue, overlay.badgeColorChoice.rawValue,
             overlay.scriptColorChoice?.rawValue ?? "-", overlay.scriptCustomColor?.hexKey ?? "-", overlay.haloEnabled ? "halo\(overlay.haloChoice.rawValue)" : "nohalo",
             overlay.scriptSizePt.map { "\($0)" } ?? "-", overlay.bigWordHeightInches.map { "\($0)" } ?? "-",
-            overlay.bannerIsLegacy ? "legacy" : "new", isLandscape ? "L" : "P"
+            overlay.bannerIsLegacy ? "legacy" : "new", isLandscape ? "L" : "P", classicBorder ? "classic" : "std"
         ].joined(separator: "|")
     }
 
     private static var layersCache: [String: Layers] = [:]
 
-    static func renderLayers(overlay: GreetingsOverlay, isLandscape: Bool, scale: CGFloat = 1) -> Layers? {
-        let key = layersKey(overlay: overlay, isLandscape: isLandscape)
+    static func renderLayers(overlay: GreetingsOverlay, isLandscape: Bool, scale: CGFloat = 1, classicBorder: Bool = false) -> Layers? {
+        let key = layersKey(overlay: overlay, isLandscape: isLandscape, classicBorder: classicBorder)
         let cacheKey = "\(key)|\(scale)"
         if let cached = layersCache[cacheKey] { return cached }
-        let inputs = RenderInputs(overlay: overlay, isLandscape: isLandscape)
+        let inputs = RenderInputs(overlay: overlay, isLandscape: isLandscape, classicBorder: classicBorder)
         let natural = ImageRenderer(content: inputs.view(inputs.actualSizes))
         natural.scale = scale
         guard let naturalImage = natural.uiImage else { return nil }
@@ -245,15 +252,15 @@ enum GreetingsBadgeRenderer {
         }
     }
 
-    static func render(overlay: GreetingsOverlay, isLandscape: Bool, scale: CGFloat = 1) -> (image: UIImage, size: CGSize)? {
+    static func render(overlay: GreetingsOverlay, isLandscape: Bool, scale: CGFloat = 1, classicBorder: Bool = false) -> (image: UIImage, size: CGSize)? {
         // Dragged elements: composite the two cached layers at their offsets.
         if overlay.scriptOffset != .zero || overlay.bigWordOffset != .zero,
-           let layers = renderLayers(overlay: overlay, isLandscape: isLandscape, scale: scale) {
+           let layers = renderLayers(overlay: overlay, isLandscape: isLandscape, scale: scale, classicBorder: classicBorder) {
             let image = composite(layers, scriptOffset: overlay.scriptOffset, bigWordOffset: overlay.bigWordOffset)
             return (image, layers.size)
         }
 
-        let inputs = RenderInputs(overlay: overlay, isLandscape: isLandscape)
+        let inputs = RenderInputs(overlay: overlay, isLandscape: isLandscape, classicBorder: classicBorder)
         let renderer = ImageRenderer(content: inputs.view(inputs.actualSizes))
         renderer.scale = scale
         guard let image = renderer.uiImage else { return nil }

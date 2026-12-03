@@ -66,7 +66,7 @@ struct PostcardBackCanvas6x9: View {
             BrandingBand6x9(qr2Image: qr2Image)
                 .offset(x: bandOffsetX, y: bandOffsetY)
 
-            let message = draft.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = MessageLayout.cleaned(draft.message)   // keeps a leading line break
             if !message.isEmpty {
                 MessagePolygonLabel6x9(
                     text: message,
@@ -120,8 +120,10 @@ private struct InkZoneContent6x9: View {
     private let inkColor = Color.black
     private let inkUIColor = UIColor.black
 
-    private let fontSize: CGFloat = 140
-    private let inkLineHeight: CGFloat = 139
+    // Sizes per font (30Nov26): Typewriter text is ~30% wider than Script at the same size, so
+    // Print is sized ~0.77x Script to look the same width.
+    private var fontSize: CGFloat { fontStyle == .print ? 102 : 133 }
+    private var inkLineHeight: CGFloat { fontStyle == .print ? 101 : 132 }
     private let phraseSideMargin: CGFloat = 250
 
     private var sharedFont: UIFont {
@@ -237,20 +239,42 @@ private struct MessagePolygonLabel6x9: View {
     let polygon: MessagePolygon
     let fontStyle: CardbackMessageFont
 
-    var body: some View {
-        Canvas { context, _ in
-            let ctFrame = MessageLayout.layout(text: text, polygon: polygon, fontStyle: fontStyle).frame
+    // The message is drawn into a bitmap (1 px per card-back px), not a SwiftUI Canvas. At the
+    // iPhone's 3x display scale a Canvas this size becomes a layer wider than the 8192 px GPU
+    // texture limit (seen in the iPhone simulator: "RBLayer: unable to create texture") and
+    // silently draws nothing. A bitmap has no such limit. Same drawing code as before, so
+    // the print file is unchanged; the last result is cached so typing elsewhere doesn't redraw it.
+    private static let bitmapCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 2
+        return cache
+    }()
 
-            context.withCGContext { cgContext in
-                cgContext.saveGState()
-                cgContext.textMatrix = .identity
-                cgContext.translateBy(x: 0, y: polygon.maxY)
-                cgContext.scaleBy(x: 1, y: -1)
-                MessageLayout.draw(ctFrame, in: cgContext, polygon: polygon)
-                cgContext.restoreGState()
-            }
+    private func bitmap() -> UIImage {
+        let key = "\(text)|\(fontStyle)|\(String(describing: polygon))" as NSString
+        if let cached = Self.bitmapCache.object(forKey: key) { return cached }
+        let ctFrame = MessageLayout.layout(text: text, polygon: polygon, fontStyle: fontStyle).frame
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: polygon.maxX, height: polygon.maxY), format: format)
+        let image = renderer.image { rendererContext in
+            let cgContext = rendererContext.cgContext
+            cgContext.saveGState()
+            cgContext.textMatrix = .identity
+            cgContext.translateBy(x: 0, y: polygon.maxY)
+            cgContext.scaleBy(x: 1, y: -1)
+            MessageLayout.draw(ctFrame, in: cgContext, polygon: polygon)
+            cgContext.restoreGState()
         }
-        .frame(width: polygon.maxX, height: polygon.maxY)
+        Self.bitmapCache.setObject(image, forKey: key)
+        return image
+    }
+
+    var body: some View {
+        Image(uiImage: bitmap())
+            .resizable()
+            .frame(width: polygon.maxX, height: polygon.maxY)
     }
 }
 

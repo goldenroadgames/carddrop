@@ -151,6 +151,7 @@ struct MessageStepView: View {
                         // Counteracts TextEditor's built-in ~8pt textContainerInset,
                         // which isn't otherwise exposed to trim directly.
                         .padding(.top, -8)
+                        .textInputAutocapitalization(.sentences)   // auto capital at sentence start; user can backspace/tap shift to go lowercase
                         .focused($focus, equals: .message)
                         .onKeyPress(.tab) { .handled }
                         .onChange(of: draft.message) { old, new in
