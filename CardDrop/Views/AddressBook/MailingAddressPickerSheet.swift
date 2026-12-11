@@ -181,7 +181,7 @@ struct MailingAddressPickerSheet: View {
 
         let record = SavedMailingAddress(
             id: UUID(),
-            nickname: nil,
+            nickname: info.contactNickname.isEmpty ? nil : info.contactNickname,
             firstName: info.firstName.isEmpty ? nil : info.firstName,
             lastName: info.lastName.isEmpty ? nil : info.lastName,
             street: info.street,

@@ -239,6 +239,29 @@ enum AddressBookService {
         let detail: String?
     }
 
+    /// The function's reply carries the saved row, whose dates (verified_at,
+    /// last_used_at) are ISO-8601 text. supabase-swift's functions.invoke uses a
+    /// plain JSONDecoder by default, which expects numbers and fails with "The data
+    /// couldn't be read because it isn't in the correct format" even though the
+    /// server already marked the address verified. Read them as ISO-8601 text;
+    /// Postgres can send 6 fractional digits, so cut to 3 first.
+    private static func verifyDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let text = try decoder.singleValueContainer().decode(String.self)
+            let trimmed = text.replacingOccurrences(
+                of: #"(\.\d{3})\d+"#, with: "$1", options: .regularExpression)
+            let withFraction = ISO8601DateFormatter()
+            withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let plain = ISO8601DateFormatter()
+            plain.formatOptions = [.withInternetDateTime]
+            if let date = withFraction.date(from: trimmed) ?? plain.date(from: trimmed) { return date }
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: decoder.codingPath, debugDescription: "Unrecognized date: \(text)"))
+        }
+        return decoder
+    }
+
     /// Calls the `verify-address` edge function for a saved address. Returns the
     /// updated (possibly standardized) address on success; throws with a
     /// user-facing message when the address can't be verified as deliverable.
@@ -246,7 +269,7 @@ enum AddressBookService {
         let body = VerifyRequestBody(addressID: id.uuidString)
         do {
             let response: VerifyResponseBody = try await supabase.functions
-                .invoke("verify-address", options: FunctionInvokeOptions(body: body))
+                .invoke("verify-address", options: FunctionInvokeOptions(body: body), decoder: verifyDecoder())
 
             if let errorCode = response.error {
                 throw AddressBookServiceError.other(response.detail ?? errorCode)
@@ -266,6 +289,14 @@ enum AddressBookService {
             }
             throw AddressBookServiceError.other(fnError.localizedDescription)
         } catch {
+            // Safety net: if the reply couldn't be read, the server may still have
+            // saved the verified result before replying. Re-read the row; if it is
+            // verified, that is a success, not a failure.
+            if error is DecodingError,
+               let rows = try? await fetch(),
+               let row = rows.first(where: { $0.id == id }), row.isVerified {
+                return row
+            }
             throw AddressBookServiceError.other(error.localizedDescription)
         }
     }

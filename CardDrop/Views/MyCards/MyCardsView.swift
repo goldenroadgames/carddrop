@@ -367,7 +367,7 @@ struct PostcardsView: View {
             )
         } else {
             ScrollView {
-                MasonryLayout(columns: 2, columnSpacing: 12, lineSpacing: 12) {
+                MasonryLayout(columns: MasonryLayout.galleryColumns, columnSpacing: 12, lineSpacing: 12) {
                     ForEach(unsentDrafts) { snapshot in
                         CardTileView(
                             snapshot: snapshot,
@@ -407,7 +407,7 @@ struct PostcardsView: View {
             )
         } else {
             ScrollView {
-                MasonryLayout(columns: 2, columnSpacing: 12, lineSpacing: 12) {
+                MasonryLayout(columns: MasonryLayout.galleryColumns, columnSpacing: 12, lineSpacing: 12) {
                     ForEach(sentCards) { snapshot in
                         CardTileView(
                             snapshot: snapshot,
@@ -439,6 +439,9 @@ struct PostcardsView: View {
 // "puzzle/building block" look, no artificial randomness needed). Packs each
 // item into whichever column is currently shortest.
 struct MasonryLayout: Layout {
+    /// Column count for the Inspire, Sent and Drafts galleries: 2 on iPhone, 3 on iPad.
+    static var galleryColumns: Int { UIDevice.current.userInterfaceIdiom == .pad ? 3 : 2 }
+
     var columns: Int
     var columnSpacing: CGFloat
     var lineSpacing: CGFloat
@@ -510,7 +513,7 @@ struct CardTileView: View {
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image)
+                Image(uiImage: image.trimmedToCardCut)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
             } else {

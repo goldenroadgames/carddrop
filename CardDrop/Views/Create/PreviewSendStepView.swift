@@ -160,7 +160,7 @@ struct SendOptionsView: View {
 
     private var currentPreviewImage: UIImage? {
         switch face {
-        case .front:   return teaserImage ?? filteredImage
+        case .front:   return (teaserImage ?? filteredImage)?.trimmedToCardCut
         case .back4x6: return backRenderImage
         case .back6x9: return back6x9RenderImage
         }
@@ -231,6 +231,9 @@ struct SendOptionsView: View {
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity)
             .background(Color(uiColor: .systemGroupedBackground))
+            // Send Again (quick mode) goes straight to the chosen send method; never show Edit Front/Back.
+            .opacity(quickMode ? 0 : 1)
+            .allowsHitTesting(!quickMode)
 
         GeometryReader { geo in
         // Content block — label (if any), image, "Tap to flip" — packed
@@ -289,7 +292,7 @@ struct SendOptionsView: View {
             .fullScreenCover(isPresented: $showFullScreen) {
                 CardFullScreenViewer(
                     faces: [
-                        CardViewerFace(image: teaserImage ?? filteredImage, label: nil),
+                        CardViewerFace(image: (teaserImage ?? filteredImage)?.trimmedToCardCut, label: nil),
                         CardViewerFace(image: backRenderImage, label: "4x6 Standard Size"),
                         CardViewerFace(image: back6x9RenderImage, label: "6x9 Deluxe Size")
                     ],

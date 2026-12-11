@@ -125,20 +125,20 @@ struct CreateFlowView: View {
             // Quick send (Send Again with a chosen method): the Send step is invisible.
             .toolbar(autoStart != nil ? .hidden : .automatic, for: .navigationBar)
             .toolbar {
-                // Left: step navigation arrows (hidden for immutable sent cards).
+                // Right: step navigation arrows (Close is on the left, like every other sheet) (hidden for immutable sent cards).
                 // Explicitly styled (not the system's default toolbar-button chrome).
                 // On iOS 26+, ToolbarItemGroup/ToolbarItem still get an OS-drawn
                 // Liquid Glass background SHARED across the group regardless of
                 // our own button styling — sharedBackgroundVisibility(.hidden)
                 // (iOS 26+ only) opts back out of that so only our pill shows.
                 if #available(iOS 26.0, *) {
-                    ToolbarItemGroup(placement: .navigationBarLeading) { chevronControls }
+                    ToolbarItemGroup(placement: .navigationBarTrailing) { chevronControls }
                         .sharedBackgroundVisibility(.hidden)
-                    ToolbarItem(placement: .navigationBarTrailing) { closeButton }
+                    ToolbarItem(placement: .navigationBarLeading) { closeButton }
                         .sharedBackgroundVisibility(.hidden)
                 } else {
-                    ToolbarItemGroup(placement: .navigationBarLeading) { chevronControls }
-                    ToolbarItem(placement: .navigationBarTrailing) { closeButton }
+                    ToolbarItemGroup(placement: .navigationBarTrailing) { chevronControls }
+                    ToolbarItem(placement: .navigationBarLeading) { closeButton }
                 }
             }
             .onAppear { recomputeFilteredImage() }
@@ -426,6 +426,8 @@ struct CreateFlowView: View {
             Text("Close")
                 .font(.system(size: 16, weight: .medium))
                 .foregroundColor(isSubmittingToLOB ? .secondary : .brandBlue)
+                // Leading toolbar items get squeezed by the centered title; lay out at full width.
+                .fixedSize()
         }
         .buttonStyle(.plain)
         .disabled(isSubmittingToLOB)
@@ -437,7 +439,7 @@ struct CreateFlowView: View {
         .environmentObject(DraftManager())
 }
 
-/// Shared between the create flow (top-right Close) and the Style It step.
+/// Shared between the create flow (top-left Close) and the Style It step.
 final class EditorCloseHook: ObservableObject {
     /// An object editor (caption, Greetings, QR, emoji...) is open.
     @Published var isOpen = false

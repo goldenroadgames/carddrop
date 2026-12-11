@@ -37,9 +37,21 @@ export async function moderateAndPromote(
   const id = cardID.toLowerCase();
   const folder = userId;
 
+  // Stage timings (ms), logged as "send-timing" so the function logs show which
+  // stage is slow.
+  const t0 = Date.now();
+  let tLast = t0;
+  const timing: Record<string, number> = {};
+  const mark = (k: string) => {
+    const now = Date.now();
+    timing[k] = now - tLast;
+    tLast = now;
+  };
+
   const staged = await listNames(supabase, STAGING, folder, id);
   if (staged === null) return { status: "error" };
   const publicNames = new Set(await listNames(supabase, PUBLIC, folder, id) ?? []);
+  mark("list");
 
   const webNames = WEB_SUFFIXES.map((s) => `${id}${s}.jpg`).filter((n) => staged.has(n));
   const printNames = (opts.printNames ?? []).filter((n) => staged.has(n));
@@ -56,9 +68,16 @@ export async function moderateAndPromote(
   // Freeze the bytes first: copy every file to the server-only holding bucket
   // (the client can write card-staging, so it could swap a staged file after
   // it was checked). Moderate and promote from the holding copies only.
+  // Only the files that can become public are held and checked. The private
+  // print-scale files (_full, _before_full) are never public, so they are not
+  // checked here (that made every send slower); they are copied to card-private
+  // below and checked just before the admin marketing copy makes one public
+  // (moderate-private-file).
   const publicFiles = [...webNames, ...printNames];
-  const toCheck = [...publicFiles, ...privateNames];
+  const toCheck = publicFiles;
   const heldKeys = toCheck.map((n) => `${folder}/${n}`);
+  const logTiming = () =>
+    console.log("send-timing", JSON.stringify({ ...timing, total: Date.now() - t0, held: heldKeys.length, private: privateNames.length }));
   // Files are independent, so each step runs for all of them at once (a card
   // has about ten).
   const holdResults = await Promise.all(heldKeys.map(async (key) => {
@@ -72,6 +91,8 @@ export async function moderateAndPromote(
     return { status: "error" };
   }
 
+  mark("hold");
+
   // Moderate every held file. OpenAI fetches each one through a short-lived
   // signed URL.
   const signed = await Promise.all(heldKeys.map(async (key) => {
@@ -83,37 +104,53 @@ export async function moderateAndPromote(
     await removeHeld(supabase, heldKeys);
     return { status: "error" };
   }
+  mark("sign");
   const verdict = await moderateContent(supabase, { texts: opts.texts, imageUrls });
+  mark("moderate");
   if (verdict.status === "error") {
+    logTiming();
     await removeHeld(supabase, heldKeys);
     return { status: "error" };
   }
   if (verdict.status === "flagged") {
+    logTiming();
     await removeHeld(supabase, heldKeys);
     await removeStaged(supabase, folder, id);
     return { status: "flagged", verdict };
   }
 
-  // Clean: copy the held (checked) files across (remove first so a re-send
-  // replaces the old copy), then clear the held and staged files.
-  const jobs = [
-    ...publicFiles.map((name) => ({ name, bucket: PUBLIC })),
-    ...privateNames.map((name) => ({ name, bucket: PRIVATE })),
+  // Clean: copy the held (checked) public files across (remove first so a
+  // re-send replaces the old copy). The private print-scale files were not part
+  // of the check: they go straight from staging to card-private (server-only,
+  // never public). Then clear the held and staged files.
+  const copyJobs: Promise<string | null>[] = [
+    ...publicFiles.map(async (name) => {
+      const to = `${folder}/${name}`;
+      await supabase.storage.from(PUBLIC).remove([to]);
+      const { error } = await supabase.storage.from(HOLDING).copy(to, to, { destinationBucket: PUBLIC });
+      if (error) console.error("promote copy error:", name, error.message);
+      return error ? null : name;
+    }),
+    ...privateNames.map(async (name) => {
+      const to = `${folder}/${name}`;
+      await supabase.storage.from(PRIVATE).remove([to]);
+      const { error } = await supabase.storage.from(STAGING).copy(to, to, { destinationBucket: PRIVATE });
+      if (error) console.error("private copy error:", name, error.message);
+      return error ? null : name;
+    }),
   ];
-  const copied = await Promise.all(jobs.map(async ({ name, bucket }) => {
-    const to = `${folder}/${name}`;
-    await supabase.storage.from(bucket).remove([to]);
-    const { error } = await supabase.storage.from(HOLDING).copy(to, to, { destinationBucket: bucket });
-    if (error) console.error("promote copy error:", name, error.message);
-    return error ? null : name;
-  }));
+  const copied = await Promise.all(copyJobs);
+  mark("promote");
   if (copied.includes(null)) {
+    logTiming();
     await removeHeld(supabase, heldKeys);
     return { status: "error" };
   }
   const promoted = copied as string[];
   await removeHeld(supabase, heldKeys);
   await removeStaged(supabase, folder, id);
+  mark("clean");
+  logTiming();
   return { status: "ok", promoted };
 }
 

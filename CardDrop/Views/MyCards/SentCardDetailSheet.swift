@@ -164,7 +164,7 @@ struct SentCardDetailSheet: View {
         .fullScreenCover(isPresented: $showFullScreen) {
             CardFullScreenViewer(
                 faces: [
-                    CardViewerFace(image: frontImage, label: nil),
+                    CardViewerFace(image: frontImage?.trimmedToCardCut, label: nil),
                     CardViewerFace(image: back6x9Image, label: nil)
                 ],
                 startIndex: face.rawValue
@@ -235,7 +235,7 @@ struct SentCardDetailSheet: View {
 
     private var currentFaceImage: UIImage? {
         switch face {
-        case .front:   return frontImage
+        case .front:   return frontImage?.trimmedToCardCut
         case .back6x9: return back6x9Image
         }
     }
@@ -706,6 +706,8 @@ struct SentCardDetailSheet: View {
             CreateFlowView(resuming: q.draft, step: 4, draftID: snapshot.id,
                            originalStatus: .sent, autoStart: q.method)
                 .environmentObject(draftManager)
+                // Transparent, so the sent card screen stays visible behind the send sheets (no white/grey screen).
+                .presentationBackground(.clear)
         }
     }
 

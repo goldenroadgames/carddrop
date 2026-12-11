@@ -11,7 +11,26 @@ import Supabase
 @MainActor
 final class InspireGalleryStore: ObservableObject {
     static let shared = InspireGalleryStore()
-    private init() {}
+    private init() {
+        // Show the last saved first page right away (no spinner after a relaunch); the
+        // refetch below then adds new cards and drops removed ones. lastFetchedAt stays nil,
+        // so the saved list never counts as fresh.
+        if let data = try? Data(contentsOf: Self.listFile),
+           let saved = try? JSONDecoder().decode([InspireCard].self, from: data) {
+            cards = saved
+        }
+    }
+
+    /// The first page of the list, saved in Caches (iOS may clear it, which only means one
+    /// spinner on the next launch).
+    private static let listFile: URL = FileManager.default
+        .urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("InspireGalleryList.json")
+
+    private func saveList() {
+        guard let data = try? JSONEncoder().encode(Array(cards.prefix(pageSize))) else { return }
+        try? data.write(to: Self.listFile, options: .atomic)
+    }
 
     @Published private(set) var cards: [InspireCard] = []
     @Published private(set) var isLoadingInitial = false
@@ -45,6 +64,7 @@ final class InspireGalleryStore: ObservableObject {
         hasMorePages = firstPage.count == pageSize
         cards = firstPage
         lastFetchedAt = Date()
+        saveList()
         syncImageCache(firstPage: firstPage)
     }
 
@@ -100,6 +120,7 @@ final class InspireGalleryStore: ObservableObject {
             .from("marketing_cards")
             .select("card_id, is_portrait, design_features, added_to_marketing_at")
             .eq("in_inspire", value: true)
+            .order("inspire_sort_order", ascending: true, nullsFirst: true)
             .order("added_to_marketing_at", ascending: false)
             .range(from: from, to: to)
             .execute()

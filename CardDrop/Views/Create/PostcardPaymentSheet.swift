@@ -33,7 +33,7 @@ struct PostcardPaymentSheet: View {
     @State private var sheetSize = CGSize(width: 390, height: 780)
     private let cardLongSideFraction: CGFloat = 0.8
     private let cardMaxHeightFraction: CGFloat = 0.30
-    private let cardTiltDegrees: Double = -2
+    private let cardTiltDegrees: Double = 0   // no tilt (was -2, distracting)
     private let cardPadBelow: CGFloat = 24
 
     @State private var promoCodeText = ""

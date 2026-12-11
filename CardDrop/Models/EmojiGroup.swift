@@ -22,7 +22,7 @@ enum EmojiWandConfig {
     // the small end to the big end, then each drop varies by the jitter so
     // it isn't uniform.
     static let rainCount = 15
-    static let rainSizeRange: ClosedRange<CGFloat> = 0.09...0.19   // original values, restored 2Dec26 (fractions of card width, same on iPhone and iPad)
+    static let rainSizeRange: ClosedRange<CGFloat> = 0.09...0.19   // original values (0.10...0.21 tried 3Dec26, reverted; 0.24 was too big); fractions of card width, same on iPhone and iPad
     static let rainSizeJitter: ClosedRange<CGFloat> = 0.85...1.15
     // Rain/bubble emoji never touch when first made: each pair keeps this
     // multiple of their average size between centers (1 = just touching).

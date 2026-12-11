@@ -918,6 +918,9 @@ struct TextOverlayStepView: View {
     }
 
     private func clampScaleToMosaicLimit(imgSize: CGSize) {
+        // No canvas size measured yet (onAppear runs before the first layout, so lastImgSize is
+        // still .zero): minImageScale would answer 1 and wipe out a saved, shrunk photo's scale.
+        guard imgSize.width > 0, imgSize.height > 0 else { return }
         let minScale = mosaicMinScale(imgSize: imgSize)
         if draft.imageScale < minScale { draft.imageScale = minScale }
     }

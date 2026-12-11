@@ -203,6 +203,16 @@ struct ProfileView: View {
                 }
             }
             .navigationBarHidden(true)
+            // Solid strip behind the status bar (time, signal, battery) so rows scrolling up
+            // disappear under it instead of showing through the icons.
+            .overlay(alignment: .top) {
+                GeometryReader { geo in
+                    Color(uiColor: .systemGroupedBackground)
+                        .frame(height: geo.safeAreaInsets.top)
+                        .ignoresSafeArea(edges: .top)
+                }
+                .allowsHitTesting(false)
+            }
             .onAppear {
                 loadProfile()
                 if !authManager.isAnonymous && !authManager.isEmailVerified {

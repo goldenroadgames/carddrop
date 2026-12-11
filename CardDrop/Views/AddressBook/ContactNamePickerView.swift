@@ -6,6 +6,7 @@ import ContactsUI
 /// slots) already has this recipient's details in memory without asking again.
 struct PickedContactInfo {
     let nickname: String       // contact's nickname, else given name, else organization name
+    let contactNickname: String // ONLY the contact's real iOS Nickname field, trimmed; "" if none (saved to the address book nickname)
     let firstName: String
     let lastName: String
     let street: String
@@ -95,6 +96,7 @@ struct ContactNamePickerView: UIViewControllerRepresentable {
 
             parent.onSelect(PickedContactInfo(
                 nickname: nickname,
+                contactNickname: resolved.nickname.trimmingCharacters(in: .whitespacesAndNewlines),
                 firstName: resolved.givenName,
                 lastName: resolved.familyName,
                 street: postal?.street ?? "",

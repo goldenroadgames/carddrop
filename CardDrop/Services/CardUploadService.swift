@@ -338,9 +338,9 @@ enum CardUploadService {
     /// A small (max 600pt on the long edge), lower-quality JPEG of the front
     /// image — for fast-loading admin/moderation lists later, not the
     /// full-resolution card display. Returns nil if frontData can't decode.
-    private static func scaledDownThumbnail(fromFrontData frontData: Data, maxDimension: CGFloat = 600) -> Data? {
+    private static func scaledDownThumbnail(fromFrontData frontData: Data, maxDimension: CGFloat = 900) -> Data? {
         guard let image = UIImage(data: frontData) else { return nil }
-        return resizedJPEG(from: image, maxDimension: maxDimension, quality: 0.6)
+        return resizedJPEG(from: image, maxDimension: maxDimension, quality: 0.7)
     }
 
     // MARK: - LOB export upload
@@ -555,3 +555,4 @@ enum CardUploadService {
         }
     }
 }
+

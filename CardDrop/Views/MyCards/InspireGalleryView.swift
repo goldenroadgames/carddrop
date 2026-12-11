@@ -30,7 +30,7 @@ struct InspireGalleryView: View {
                     )
                 } else {
                     ScrollView {
-                        MasonryLayout(columns: 2, columnSpacing: 12, lineSpacing: 12) {
+                        MasonryLayout(columns: MasonryLayout.galleryColumns, columnSpacing: 12, lineSpacing: 12) {
                             ForEach(Array(store.cards.enumerated()), id: \.element.id) { index, card in
                                 InspireCardTile(card: card)
                                     .onTapGesture { startingIndex = GalleryStart(index: index) }
@@ -46,11 +46,16 @@ struct InspireGalleryView: View {
                         }
                     }
                     .contentMargins(.bottom, 80, for: .scrollContent)
-                    .refreshable { await store.loadInitial(forceRefresh: true) }
+                    // Own task: SwiftUI cancels a refreshable body when the view updates mid-load,
+                    // which would cancel the request and leave the old list showing.
+                    .refreshable { await Task { await store.loadInitial(forceRefresh: true) }.value }
                 }
             }
             .navigationTitle("Get Inspired")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color(.systemBackground), for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .modifier(HideTopScrollEdgeEffect())
             .toolbar {
                 toolbarPillItem("Close", placement: .cancellationAction, style: .bare) { dismiss() }
             }
@@ -62,6 +67,50 @@ struct InspireGalleryView: View {
     }
 }
 
+/// iOS 26 fades scrolling content under the nav bar; turn that off so the header is a plain solid strip.
+private struct HideTopScrollEdgeEffect: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            content
+        }
+    }
+}
+
+/// The saved Inspire front is the full bleed canvas (2775x1875 px, 1875x2775 portrait). These show
+/// only the 4x6 cut, the same trim Style It shows (`PostcardDraft.styleItTrimInsetPx` off every side).
+private enum InspireTrim {
+    static func canvasPx(portrait: Bool) -> CGSize {
+        portrait ? CGSize(width: CardRenderer.frontShortSideBleed, height: CardRenderer.frontLongSideBleed)
+                 : CGSize(width: CardRenderer.frontLongSideBleed, height: CardRenderer.frontShortSideBleed)
+    }
+    /// Width / height of the trimmed card.
+    static func aspect(portrait: Bool) -> CGFloat {
+        let c = canvasPx(portrait: portrait), t = PostcardDraft.styleItTrimInsetPx
+        return (c.width - 2 * t) / (c.height - 2 * t)
+    }
+}
+
+/// Draws a full-bleed front scaled up so only the trimmed card fills the space it is given,
+/// which should already have the trimmed aspect (see `InspireTrim.aspect`).
+private struct TrimmedCardImage: View {
+    let image: Image
+    let portrait: Bool
+
+    var body: some View {
+        let c = InspireTrim.canvasPx(portrait: portrait), t = PostcardDraft.styleItTrimInsetPx
+        GeometryReader { g in
+            image
+                .resizable()
+                .frame(width: g.size.width * c.width / (c.width - 2 * t),
+                       height: g.size.height * c.height / (c.height - 2 * t))
+                .position(x: g.size.width / 2, y: g.size.height / 2)
+        }
+        .clipped()
+    }
+}
+
 /// A grid tile showing the finished thumbnail — exact same
 /// natural-aspect-ratio masonry technique as CardTileView (Sent/Drafts):
 /// portrait and landscape cards mixed together, each sized by its own real
@@ -69,12 +118,14 @@ struct InspireGalleryView: View {
 private struct InspireCardTile: View {
     let card: InspireCard
 
-    private var placeholderAspectRatio: CGFloat { card.is_portrait ? 2.0 / 3.0 : 3.0 / 2.0 }
+    private var placeholderAspectRatio: CGFloat { InspireTrim.aspect(portrait: card.is_portrait) }
 
     var body: some View {
         InspireCachedImage(card: card, kind: .thumb) { image, failed in
             if let image {
-                Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+                Color.clear
+                    .aspectRatio(placeholderAspectRatio, contentMode: .fit)
+                    .overlay(TrimmedCardImage(image: Image(uiImage: image), portrait: card.is_portrait))
             } else {
                 Rectangle()
                     .fill(Color(.secondarySystemBackground))
@@ -83,7 +134,7 @@ private struct InspireCardTile: View {
             }
         }
         .clipShape(Rectangle())
-        .shadow(color: .black.opacity(0.18), radius: 4, x: 0, y: 2)
+        .shadow(color: .black.opacity(0.3), radius: 4, x: 0, y: 2)
         .contentShape(Rectangle())
     }
 }
@@ -119,6 +170,7 @@ private struct InspireSwipeDeckView: View {
     // fitted-size math below, needed to position the label right above it.
     @State private var rawUIImage: UIImage?
     @State private var beforeLabelHeight: CGFloat = 24
+    @State private var wordmarkHeight: CGFloat = 30
     // Measured once the control pill lays out — used to position it
     // directly below the photo, mirroring how the label sits directly above it.
     @State private var controlsHeight: CGFloat = 60
@@ -274,13 +326,13 @@ private struct InspireSwipeDeckView: View {
             let rawAspect = rawUIImage.map { $0.size.width / $0.size.height } ?? 1
             let rawSize = fittedSize(aspect: rawAspect, maxW: maxW, maxH: maxH)
 
-            let frontAspect: CGFloat = card.is_portrait ? 2.0 / 3.0 : 3.0 / 2.0
+            let frontAspect: CGFloat = InspireTrim.aspect(portrait: card.is_portrait)
             let frontSize = fittedSize(aspect: frontAspect, maxW: maxW, maxH: maxH)
 
             let activeSize = showingAfter ? frontSize : rawSize
-            // No label at all above the finished postcard — it speaks for
-            // itself — so no space needs to be reserved in that state.
-            let activeLabelHeight = showingAfter ? 0 : beforeLabelHeight
+            // The slot above the picture holds "Original Photo" (original) or the CardDrop
+            // wordmark (postcard). Always the taller of the two, so the card never shifts.
+            let activeLabelHeight = max(beforeLabelHeight, wordmarkHeight)
             let centerX = geo.size.width / 2
             let centerY = geo.size.height / 2
 
@@ -305,13 +357,13 @@ private struct InspireSwipeDeckView: View {
                 InspireCachedImage(card: card, kind: .front) { image, failed in
                     ZStack {
                         if let image {
-                            Image(uiImage: image).resizable()
+                            TrimmedCardImage(image: Image(uiImage: image), portrait: card.is_portrait)
                         } else {
                             // Never an empty frame: show the grid thumbnail (already on the
                             // device) while the full postcard loads. An empty view here also
                             // gave the loader nothing to attach to, so it never started.
                             if let thumb = InspireImageCache.memoryImage(card.card_id, .thumb) {
-                                Image(uiImage: thumb).resizable()
+                                TrimmedCardImage(image: Image(uiImage: thumb), portrait: card.is_portrait)
                             } else {
                                 Color(.secondarySystemBackground)
                             }
@@ -334,6 +386,8 @@ private struct InspireSwipeDeckView: View {
                         }
                     }
                     .frame(width: frontSize.width, height: frontSize.height)
+                    // Drop shadow so a card with a white border stands out from the page.
+                    .shadow(color: .black.opacity(0.5), radius: 12, x: 0, y: 6)
                 }
                 // A fresh view per card (and per retry), so one card's loaded picture
                 // is never carried over to the next card.
@@ -351,13 +405,22 @@ private struct InspireSwipeDeckView: View {
                 // Label — pinned directly above whichever photo is
                 // currently showing, using ITS actual fitted height, so it
                 // hugs the photo's real top edge regardless of orientation.
-                ZStack {
-                    // Only ever shown in the Original state — the finished
-                    // postcard gets no label at all, it speaks for itself.
+                ZStack(alignment: .bottom) {
+                    // "Original Photo" is only shown in the Original state.
+                    // Postcard state: the CardDrop wordmark in the same slot.
+                    CardDropWordmark(size: 25, dropOffset: 6)   // 25% smaller than 33
+                        .shadow(color: .black.opacity(0.18), radius: 4, x: 0, y: 2)
+                        .background(
+                            GeometryReader { g in
+                                Color.clear.onAppear { wordmarkHeight = g.size.height }
+                            }
+                        )
+                        .opacity(showingAfter ? 1 : 0)
+                        .allowsHitTesting(false)
+
                     Text("Original Photo")
-                        .font(.headline)
-                        .fontWeight(.regular)
-                        .foregroundColor(.black)
+                        .font(.system(size: 16, weight: .semibold))   // same as the Tap controls
+                        .foregroundColor(.brandBlue)
                         .opacity(showingAfter || rawUIImage == nil ? 0 : 1)
                         .background(
                             GeometryReader { g in
@@ -365,7 +428,7 @@ private struct InspireSwipeDeckView: View {
                             }
                         )
                 }
-                .position(x: centerX, y: centerY - activeSize.height / 2 - activeLabelHeight / 2 - 12)
+                .position(x: centerX, y: centerY - activeSize.height / 2 - activeLabelHeight / 2 - 25)   // 25 pt gap above the image
 
                 // Manual Before/After toggle — the ONLY way Before is ever
                 // shown. Label reads as the action (what tapping switches
@@ -373,16 +436,21 @@ private struct InspireSwipeDeckView: View {
                 // (bumping replayCount restarts runCycle() fresh) so a
                 // running slideshow doesn't advance mid-look.
                 Button(action: toggleBeforeAfter) {
-                    Text(showingAfter ? "Show Original" : "Show Postcard")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.brandBlue)
+                    // Both labels stacked; they cross-fade faster than the pictures so the overlap is brief.
+                    ZStack {
+                        Text("Tap for Original").opacity(showingAfter ? 1 : 0)
+                        Text("Tap for Postcard").opacity(showingAfter ? 0 : 1)
+                    }
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.brandBlue)
+                    .animation(.easeInOut(duration: 0.15), value: showingAfter)
                 }
                 .background(
                     GeometryReader { g in
                         Color.clear.onAppear { controlsHeight = g.size.height }
                     }
                 )
-                .position(x: centerX, y: centerY + activeSize.height / 2 + controlsHeight / 2 + 12)
+                .position(x: centerX, y: centerY + activeSize.height / 2 + controlsHeight / 2 + 20)   // 8 pt lower than the original 12, clear of the card's shadow
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }

@@ -4,7 +4,7 @@ import Foundation
 /// (`marketing_cards.in_inspire = true`), shown in the "Get Inspired"
 /// gallery. Assets live in the public `marketing-cards` Supabase Storage
 /// bucket under anonymized, sender-less paths (no PII).
-struct InspireCard: Decodable, Identifiable, Equatable {
+struct InspireCard: Codable, Identifiable, Equatable {
     let card_id: UUID
     let is_portrait: Bool
     let design_features: String?

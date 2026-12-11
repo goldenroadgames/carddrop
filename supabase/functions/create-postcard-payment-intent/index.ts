@@ -164,13 +164,34 @@ Deno.serve(async (req) => {
       // user id: a confirmed email, or an Apple identity (Apple verified it).
       const emailIsVerified = !!user.email &&
         (!!user.email_confirmed_at || (user.identities ?? []).some((i: { provider: string }) => i.provider === "apple"));
-      const { data: allowance, error: allowanceError } = !emailIsVerified
-        ? { data: null, error: null }
-        : await supabase
-          .from("zz_account_allowances")
-          .select("free_postcards_per_month, expires_on")
-          .eq("email", user.email!.toLowerCase())
+      let allowance: { free_postcards_per_month: number; expires_on: string | null } | null = null;
+      let allowanceError: unknown = null;
+      if (emailIsVerified) {
+        const email = user.email!.toLowerCase();
+        // Staff override (migration 133): an active zz_internal_users row with a
+        // limit wins and never expires. Otherwise fall back to the 1-5
+        // friends-and-family table.
+        const { data: staff, error: staffError } = await supabase
+          .from("zz_internal_users")
+          .select("free_postcards_per_month")
+          .eq("email", email)
+          .eq("active", true)
+          .not("free_postcards_per_month", "is", null)
           .maybeSingle();
+        if (staffError) {
+          allowanceError = staffError;
+        } else if (staff) {
+          allowance = { free_postcards_per_month: staff.free_postcards_per_month as number, expires_on: null };
+        } else {
+          const { data, error } = await supabase
+            .from("zz_account_allowances")
+            .select("free_postcards_per_month, expires_on")
+            .eq("email", email)
+            .maybeSingle();
+          allowance = data;
+          allowanceError = error;
+        }
+      }
       if (allowanceError) {
         console.error("allowance lookup error:", allowanceError);
         return json({ error: "allowance_lookup_failed" }, 500);
